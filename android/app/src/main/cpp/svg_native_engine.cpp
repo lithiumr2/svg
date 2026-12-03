@@ -9,8 +9,8 @@
 
 namespace {
 
-// RAII para liberar automáticamente el puntero UTF-8 de JNI al salir del ámbito
-// y evitar fugas de memoria nativa ante retornos tempranos.
+// RAII para garantizar la liberación de la cadena UTF-8 obtenida desde JNI
+// incluso si ocurre un retorno anticipado.
 struct JniUtf8Guard {
     JNIEnv* env;
     jstring jstr;
@@ -43,10 +43,23 @@ struct SvgNode {
     bool selfClosing;
 };
 
+struct FoldRegion {
+    int startLine;
+    int endLine;
+    std::string label;
+    std::string kind; // "region" | "tag"
+};
+
 struct OpenFrame {
     std::string name;
     int line;
+    int col;
     size_t nodeIndex;
+};
+
+struct RegionFrame {
+    int startLine;
+    std::string label;
 };
 
 struct ViewBoxData {
@@ -159,14 +172,29 @@ ViewBoxData parseViewBoxAttrs(
     return out;
 }
 
-// Motor de análisis en un solo recorrido: valida etiquetas XML, calcula métricas,
-// extrae viewBox y construye el árbol de capas con líneas de inicio/fin.
+// Avanza el puntero de lectura actualizando línea y columna por puntos de código UTF-8.
+inline void advancePos(const std::string& xml, size_t& idx, int& line, int& col) {
+    unsigned char ch = static_cast<unsigned char>(xml[idx]);
+    if (ch == '\n') {
+        ++line;
+        col = 1;
+    } else if ((ch & 0xC0) != 0x80) {
+        ++col;
+    }
+    ++idx;
+}
+
+// Analiza el documento XML/SVG en un solo recorrido lineal:
+// valida etiquetas con (línea, columna), extrae viewBox, nodos y bloques plegables (#region y etiquetas).
 std::string analyzeSvgToJson(const std::string& xml) {
     std::vector<SvgNode> nodes;
     std::vector<OpenFrame> stack;
+    std::vector<RegionFrame> regionStack;
+    std::vector<FoldRegion> folds;
 
     bool valid = true;
     int errorLine = 1;
+    int errorCol = 1;
     std::string errorMessage;
     bool rootChecked = false;
 
@@ -175,119 +203,137 @@ std::string analyzeSvgToJson(const std::string& xml) {
     std::string rootHeightAttr;
 
     int line = 1;
+    int col = 1;
     size_t i = 0;
     const size_t n = xml.size();
 
-    auto setError = [&](int l, const std::string& msg) {
+    auto setError = [&](int l, int c, const std::string& msg) {
         if (valid) {
             valid = false;
             errorLine = std::max(1, l);
+            errorCol = std::max(1, c);
             errorMessage = msg;
         }
     };
 
     while (i < n) {
-        char c = xml[i];
-        if (c == '\n') {
-            ++line;
-            ++i;
+        if (xml[i] != '<') {
+            advancePos(xml, i, line, col);
             continue;
         }
 
-        if (c != '<') {
-            ++i;
-            continue;
-        }
-
-        // Comentario XML <!-- ... -->
+        // Comentario XML y detección de directivas <!-- #region Nombre --> / <!-- #endregion -->
         if (i + 3 < n && xml.compare(i, 4, "<!--") == 0) {
-            int commentStartLine = line;
+            int commentLine = line;
+            int commentCol = col;
             size_t closePos = xml.find("-->", i + 4);
             if (closePos == std::string::npos) {
-                setError(commentStartLine, "Comentario XML sin cerrar");
+                setError(commentLine, commentCol, "Comentario XML sin cerrar");
                 break;
             }
-            for (size_t k = i + 4; k < closePos; ++k) {
-                if (xml[k] == '\n') ++line;
+            std::string commentBody = trimAscii(xml.substr(i + 4, closePos - (i + 4)));
+            std::string lowerBody = toLowerAscii(commentBody);
+            if (lowerBody.rfind("#region", 0) == 0) {
+                std::string label = trimAscii(commentBody.substr(7));
+                regionStack.push_back(RegionFrame{
+                    commentLine,
+                    label.empty() ? "#region" : "#region " + label
+                });
+            } else if (lowerBody.rfind("#endregion", 0) == 0) {
+                if (!regionStack.empty()) {
+                    RegionFrame rf = regionStack.back();
+                    regionStack.pop_back();
+                    if (commentLine > rf.startLine) {
+                        folds.push_back(FoldRegion{rf.startLine, commentLine, rf.label, "region"});
+                    }
+                }
             }
-            i = closePos + 3;
+
+            size_t target = closePos + 3;
+            while (i < target) advancePos(xml, i, line, col);
             continue;
         }
 
         // Instrucción de procesamiento <?xml ... ?>
         if (i + 1 < n && xml[i + 1] == '?') {
             int piLine = line;
+            int piCol = col;
             size_t closePos = xml.find("?>", i + 2);
             if (closePos == std::string::npos) {
-                setError(piLine, "Declaracion <?xml?> sin cerrar");
+                setError(piLine, piCol, "Declaracion <?xml?> sin cerrar");
                 break;
             }
-            for (size_t k = i + 2; k < closePos; ++k) {
-                if (xml[k] == '\n') ++line;
-            }
-            i = closePos + 2;
+            size_t target = closePos + 2;
+            while (i < target) advancePos(xml, i, line, col);
             continue;
         }
 
         // Bloque CDATA <![CDATA[ ... ]]>
         if (i + 8 < n && xml.compare(i, 9, "<![CDATA[") == 0) {
             int cdataLine = line;
+            int cdataCol = col;
             size_t closePos = xml.find("]]>", i + 9);
             if (closePos == std::string::npos) {
-                setError(cdataLine, "Bloque CDATA sin cerrar");
+                setError(cdataLine, cdataCol, "Bloque CDATA sin cerrar");
                 break;
             }
-            for (size_t k = i + 9; k < closePos; ++k) {
-                if (xml[k] == '\n') ++line;
-            }
-            i = closePos + 3;
+            size_t target = closePos + 3;
+            while (i < target) advancePos(xml, i, line, col);
             continue;
         }
 
         int tagStartLine = line;
-        ++i; // Salta '<'
+        int tagStartCol = col;
+        advancePos(xml, i, line, col); // Salta '<'
+
         if (i >= n) {
-            setError(tagStartLine, "Etiqueta incompleta al final");
+            setError(tagStartLine, tagStartCol, "Etiqueta incompleta al final");
             break;
         }
 
         bool isClosing = false;
         if (xml[i] == '/') {
             isClosing = true;
-            ++i;
+            advancePos(xml, i, line, col);
         }
 
         size_t nameStart = i;
         while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) && xml[i] != '>' && xml[i] != '/') {
-            ++i;
+            advancePos(xml, i, line, col);
         }
         std::string tagName = xml.substr(nameStart, i - nameStart);
         if (tagName.empty()) {
-            setError(tagStartLine, "Nombre de etiqueta faltante");
+            setError(tagStartLine, tagStartCol, "Nombre de etiqueta faltante");
             break;
         }
 
         if (isClosing) {
             while (i < n && xml[i] != '>') {
-                if (xml[i] == '\n') ++line;
-                ++i;
+                advancePos(xml, i, line, col);
             }
             if (i >= n) {
-                setError(tagStartLine, "Etiqueta de cierre </" + tagName + "> sin '>'");
+                setError(tagStartLine, tagStartCol, "Cierre </" + tagName + "> sin '>'");
                 break;
             }
-            ++i; // Salta '>'
+            advancePos(xml, i, line, col); // Salta '>'
 
             if (stack.empty()) {
-                setError(tagStartLine, "Cierre inesperado </" + tagName + ">");
+                setError(tagStartLine, tagStartCol, "Cierre inesperado </" + tagName + ">");
             } else if (stack.back().name != tagName) {
                 setError(
                     tagStartLine,
+                    tagStartCol,
                     "Se esperaba </" + stack.back().name + "> antes de </" + tagName + ">"
                 );
             } else {
-                nodes[stack.back().nodeIndex].endLine = line;
+                OpenFrame open = stack.back();
                 stack.pop_back();
+                nodes[open.nodeIndex].endLine = line;
+                if (line > open.line) {
+                    const SvgNode& closedNode = nodes[open.nodeIndex];
+                    std::string label = "<" + closedNode.tag + (closedNode.id.empty() ? "" : "#" + closedNode.id) + ">";
+                    folds.push_back(FoldRegion{open.line, line, label, "tag"});
+                }
             }
             continue;
         }
@@ -303,68 +349,62 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
         while (i < n) {
             char ch = xml[i];
-            if (ch == '\n') {
-                ++line;
-                ++i;
-                continue;
-            }
             if (std::isspace(static_cast<unsigned char>(ch))) {
-                ++i;
+                advancePos(xml, i, line, col);
                 continue;
             }
             if (ch == '/' && i + 1 < n && xml[i + 1] == '>') {
                 selfClosing = true;
                 closedTag = true;
-                i += 2;
+                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col);
                 break;
             }
             if (ch == '>') {
                 closedTag = true;
-                ++i;
+                advancePos(xml, i, line, col);
                 break;
             }
             if (ch == '<') {
-                setError(tagStartLine, "Etiqueta <" + tagName + "> sin cerrar");
+                setError(tagStartLine, tagStartCol, "Etiqueta <" + tagName + "> sin cerrar");
                 break;
             }
 
-            // Lee nombre de atributo
             size_t attrStart = i;
             while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) &&
                    xml[i] != '=' && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') {
-                ++i;
+                advancePos(xml, i, line, col);
             }
             std::string attrName = toLowerAscii(xml.substr(attrStart, i - attrStart));
 
             while (i < n && std::isspace(static_cast<unsigned char>(xml[i]))) {
-                if (xml[i] == '\n') ++line;
-                ++i;
+                advancePos(xml, i, line, col);
             }
 
             std::string attrValue;
             if (i < n && xml[i] == '=') {
-                ++i;
+                advancePos(xml, i, line, col);
                 while (i < n && std::isspace(static_cast<unsigned char>(xml[i]))) {
-                    if (xml[i] == '\n') ++line;
-                    ++i;
+                    advancePos(xml, i, line, col);
                 }
                 if (i < n && (xml[i] == '"' || xml[i] == '\'')) {
                     char quote = xml[i];
-                    ++i;
+                    int quoteLine = line;
+                    int quoteCol = col;
+                    advancePos(xml, i, line, col);
                     size_t valStart = i;
                     while (i < n && xml[i] != quote) {
-                        if (xml[i] == '\n') ++line;
-                        ++i;
+                        advancePos(xml, i, line, col);
                     }
                     if (i >= n) {
-                        setError(line, "Comilla sin cerrar en atributo " + attrName);
+                        setError(quoteLine, quoteCol, "Comilla sin cerrar en " + attrName);
                         break;
                     }
                     attrValue = xml.substr(valStart, i - valStart);
-                    ++i; // Salta comilla de cierre
+                    advancePos(xml, i, line, col); // Salta comilla de cierre
                 }
             } else if (attrName.empty()) {
-                ++i;
+                advancePos(xml, i, line, col);
             }
 
             if (attrName == "id") idAttr = attrValue;
@@ -375,14 +415,14 @@ std::string analyzeSvgToJson(const std::string& xml) {
         }
 
         if (!closedTag) {
-            setError(tagStartLine, "Etiqueta <" + tagName + "> sin cerrar");
+            setError(tagStartLine, tagStartCol, "Etiqueta <" + tagName + "> sin cerrar");
             break;
         }
 
         if (!rootChecked) {
             rootChecked = true;
             if (toLowerAscii(tagName) != "svg") {
-                setError(tagStartLine, "La raiz debe ser <svg>");
+                setError(tagStartLine, tagStartCol, "La raiz debe ser <svg>");
             } else {
                 rootViewBoxAttr = vbAttr;
                 rootWidthAttr = wAttr;
@@ -401,16 +441,27 @@ std::string analyzeSvgToJson(const std::string& xml) {
             selfClosing
         });
 
-        if (!selfClosing) {
-            stack.push_back(OpenFrame{tagName, tagStartLine, nodeIdx});
+        if (selfClosing) {
+            // Un <path d="..." /> multilínea también puede plegarse.
+            if (line > tagStartLine) {
+                std::string label = "<" + tagName + (idAttr.empty() ? "" : "#" + idAttr) + "/>";
+                folds.push_back(FoldRegion{tagStartLine, line, label, "tag"});
+            }
+        } else {
+            stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx});
         }
     }
 
     if (valid && !rootChecked) {
-        setError(1, "Documento SVG vacio");
+        setError(1, 1, "Documento SVG vacio");
     } else if (valid && !stack.empty()) {
-        setError(stack.back().line, "Etiqueta <" + stack.back().name + "> sin cerrar");
+        setError(stack.back().line, stack.back().col, "Etiqueta <" + stack.back().name + "> sin cerrar");
     }
+
+    std::sort(folds.begin(), folds.end(), [](const FoldRegion& a, const FoldRegion& b) {
+        if (a.startLine != b.startLine) return a.startLine < b.startLine;
+        return a.endLine > b.endLine;
+    });
 
     ViewBoxData vb = parseViewBoxAttrs(rootViewBoxAttr, rootWidthAttr, rootHeightAttr);
 
@@ -418,6 +469,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
     json << "{";
     json << "\"valid\":" << (valid ? "true" : "false") << ",";
     json << "\"errorLine\":" << errorLine << ",";
+    json << "\"errorCol\":" << errorCol << ",";
     json << "\"errorMessage\":\"" << escapeJson(errorMessage) << "\",";
     json << "\"nodeCount\":" << nodes.size() << ",";
     json << "\"lineCount\":" << line << ",";
@@ -440,6 +492,18 @@ std::string analyzeSvgToJson(const std::string& xml) {
              << "\"depth\":" << node.depth << ","
              << "\"hidden\":" << (node.hidden ? "true" : "false") << ","
              << "\"selfClosing\":" << (node.selfClosing ? "true" : "false")
+             << "}";
+    }
+    json << "],";
+    json << "\"folds\":[";
+    for (size_t idx = 0; idx < folds.size(); ++idx) {
+        const FoldRegion& f = folds[idx];
+        if (idx > 0) json << ",";
+        json << "{"
+             << "\"startLine\":" << f.startLine << ","
+             << "\"endLine\":" << f.endLine << ","
+             << "\"label\":\"" << escapeJson(f.label) << "\","
+             << "\"kind\":\"" << escapeJson(f.kind) << "\""
              << "}";
     }
     json << "]}";
@@ -492,10 +556,7 @@ std::string normalizeTagWhitespace(const std::string& rawTag) {
         out += c;
     }
 
-    // Limpia espacio sobrante antes de '>' o '/>'
-    if (out.size() >= 3 && out.compare(out.size() - 3, 3, " />") == 0) {
-        // Conserva un espacio legible antes de '/>' en modo formateado
-    } else if (out.size() >= 2 && out.compare(out.size() - 2, 2, " >") == 0) {
+    if (out.size() >= 2 && out.compare(out.size() - 2, 2, " >") == 0) {
         out.erase(out.size() - 2, 1);
     }
     return out;
@@ -576,7 +637,6 @@ std::string formatSvgNative(const std::string& xml, bool minify) {
         for (const XmlToken& tok : tokens) {
             if (tok.kind == TokenKind::Comment) continue;
             if (tok.kind == TokenKind::SelfClosingTag) {
-                // En minificado elimina el espacio previo a '/>'
                 std::string compact = tok.raw;
                 if (compact.size() >= 3 && compact.compare(compact.size() - 3, 3, " />") == 0) {
                     compact.erase(compact.size() - 3, 1);
@@ -605,7 +665,6 @@ std::string formatSvgNative(const std::string& xml, bool minify) {
             out += tok.raw;
             if (idx + 1 < tokens.size()) out += '\n';
         } else if (tok.kind == TokenKind::OpenTag) {
-            // Mantiene en una sola línea <tag>texto</tag> cuando no hay hijos
             if (idx + 2 < tokens.size() &&
                 tokens[idx + 1].kind == TokenKind::Text &&
                 tokens[idx + 2].kind == TokenKind::CloseTag) {

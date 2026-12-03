@@ -1,121 +1,276 @@
 package com.lithiumr2.svgeditor.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lithiumr2.svgeditor.editor.SvgSyntaxVisualTransformation
+import com.lithiumr2.svgeditor.editor.AutocompleteItem
+import com.lithiumr2.svgeditor.editor.CodeFoldingEngine
+import com.lithiumr2.svgeditor.editor.CodeFoldingVisualTransformation
+import com.lithiumr2.svgeditor.editor.FoldRegion
+import com.lithiumr2.svgeditor.editor.SvgAutocomplete
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
+import kotlin.math.roundToInt
 
 @Composable
 fun SvgCodeEditor(
     value: TextFieldValue,
+    folds: List<FoldRegion>,
+    foldedLines: Set<Int>,
     onValueChange: (TextFieldValue) -> Unit,
+    onToggleFold: (Int) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
-    val visualTransformation = remember { SvgSyntaxVisualTransformation() }
+    var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    // rememberUpdatedState evita que closures obsoletas pisen el TextFieldValue
-    // durante recomposiciones por apertura de teclado, menú contextual o arrastre del divisor.
+    val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
 
-    val lineHeightPx = with(LocalDensity.current) { 20.sp.toPx() }
+    val projection = remember(value.text, folds, foldedLines) {
+        CodeFoldingEngine.buildProjection(value.text, folds, foldedLines)
+    }
+    val visualTransformation = remember(folds, foldedLines) {
+        CodeFoldingVisualTransformation(folds, foldedLines)
+    }
+
+    val autocomplete = remember(value.text, value.selection) {
+        if (value.selection.collapsed) {
+            SvgAutocomplete.compute(value.text, value.selection.start)
+        } else {
+            null
+        }
+    }
+
+    val density = LocalDensity.current
+    val lineHeightPx = with(density) { 20.sp.toPx() }
 
     LaunchedEffect(scrollToLineRequest) {
         val req = scrollToLineRequest ?: return@LaunchedEffect
-        val targetY = ((req.first - 1).coerceAtLeast(0) * lineHeightPx).toInt()
+        val visualIdx = projection.visibleLines.indexOfFirst { it.lineNumber >= req.first }
+            .takeIf { it >= 0 } ?: 0
+        val targetY = (visualIdx * lineHeightPx).toInt()
         verticalScroll.animateScrollTo(targetY)
     }
 
-    val lineCount = remember(value.text) {
-        value.text.count { it == '\n' } + 1
-    }
     val activeLine = remember(value.text, value.selection) {
         val pos = value.selection.start.coerceIn(0, value.text.length)
         value.text.substring(0, pos).count { it == '\n' } + 1
     }
 
+    fun applyCompletion(item: AutocompleteItem) {
+        val ac = autocomplete ?: return
+        val cur = latestValue
+        val updated = buildString {
+            append(cur.text.substring(0, ac.replaceStart))
+            append(item.insertText)
+            append(cur.text.substring(ac.replaceEnd))
+        }
+        val caret = (ac.replaceStart + item.insertText.length - item.cursorBackOffset)
+            .coerceIn(0, updated.length)
+        latestOnValueChange(TextFieldValue(text = updated, selection = TextRange(caret)))
+    }
+
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(GrayPalette.BgRoot)
+            .background(GrayPalette.BgSurface) // #141414
     ) {
-        // Columna sincronizada de números de línea
+        // Margen izquierdo con numeración y controles de plegado estilo Godot 4
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = 38.dp)
-                .background(GrayPalette.BgSurface)
+                .widthIn(min = 50.dp)
+                .background(GrayPalette.BgRoot)
                 .verticalScroll(verticalScroll)
                 .padding(vertical = 10.dp, horizontal = 6.dp),
             horizontalAlignment = Alignment.End
         ) {
-            for (line in 1..lineCount) {
-                Text(
-                    text = line.toString(),
-                    color = if (line == activeLine) GrayPalette.TextPrimary else GrayPalette.TextMuted,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 20.sp,
-                    textAlign = TextAlign.End
-                )
+            projection.visibleLines.forEach { entry ->
+                val isActive = entry.lineNumber == activeLine
+                Row(
+                    modifier = Modifier
+                        .height(20.dp)
+                        .then(
+                            if (entry.foldRegion != null) {
+                                Modifier.clickable { onToggleFold(entry.lineNumber) }
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = entry.lineNumber.toString(),
+                        color = if (isActive) GrayPalette.TextPrimary else GrayPalette.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 20.sp,
+                        textAlign = TextAlign.End
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = when {
+                            entry.foldRegion == null -> " "
+                            entry.isFolded -> "▸"
+                            else -> "▾"
+                        },
+                        color = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 20.sp
+                    )
+                }
             }
         }
 
-        // Campo de texto preservando selección/composición del IME y menú contextual
         Box(
+            modifier = Modifier
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(GrayPalette.BorderSubtle)
+        )
+
+        // Área de edición + menú flotante de autocompletado contextual
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .verticalScroll(verticalScroll)
-                .horizontalScroll(horizontalScroll)
-                .padding(10.dp)
         ) {
-            BasicTextField(
-                value = value,
-                onValueChange = { next -> latestOnValueChange(next) },
+            val containerWidthPx = with(density) { maxWidth.toPx() }
+            val containerHeightPx = with(density) { maxHeight.toPx() }
+
+            Box(
                 modifier = Modifier
-                    .widthIn(min = 320.dp)
-                    .focusRequester(focusRequester),
-                textStyle = TextStyle(
-                    color = GrayPalette.TextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp
-                ),
-                cursorBrush = SolidColor(GrayPalette.TextBright),
-                visualTransformation = visualTransformation
-            )
+                    .fillMaxSize()
+                    .verticalScroll(verticalScroll)
+                    .horizontalScroll(horizontalScroll)
+                    .padding(10.dp)
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = { next -> latestOnValueChange(next) },
+                    modifier = Modifier
+                        .widthIn(min = 340.dp)
+                        .focusRequester(focusRequester),
+                    textStyle = TextStyle(
+                        color = GrayPalette.TextPrimary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp
+                    ),
+                    cursorBrush = SolidColor(GrayPalette.TextBright),
+                    visualTransformation = visualTransformation,
+                    onTextLayout = { textLayoutResult = it }
+                )
+            }
+
+            if (autocomplete != null && textLayoutResult != null) {
+                val layout = textLayoutResult!!
+                val mappedPos = projection.transformedText.offsetMapping
+                    .originalToTransformed(value.selection.start.coerceIn(0, value.text.length))
+                    .coerceIn(0, projection.transformedText.text.length)
+                val cursorRect = layout.getCursorRect(mappedPos)
+                val padPx = with(density) { 10.dp.toPx() }
+                val popupW = with(density) { 210.dp.toPx() }
+                val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }
+
+                val rawX = cursorRect.left + padPx - horizontalScroll.value
+                val rawYBelow = cursorRect.bottom + padPx + 4f - verticalScroll.value
+                val rawYAbove = cursorRect.top + padPx - popupH - 4f - verticalScroll.value
+
+                val clampedX = rawX.coerceIn(4f, (containerWidthPx - popupW - 4f).coerceAtLeast(4f))
+                val chosenY = if (rawYBelow + popupH <= containerHeightPx || rawYAbove < 4f) {
+                    rawYBelow.coerceIn(4f, (containerHeightPx - popupH - 4f).coerceAtLeast(4f))
+                } else {
+                    rawYAbove
+                }
+
+                Column(
+                    modifier = Modifier
+                        .offset { IntOffset(clampedX.roundToInt(), chosenY.roundToInt()) }
+                        .width(210.dp)
+                        .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                        .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                ) {
+                    autocomplete.items.forEachIndexed { idx, item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(30.dp)
+                                .clickable { applyCompletion(item) }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = item.label,
+                                color = GrayPalette.TextBright,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = item.kind,
+                                color = GrayPalette.TextMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                        if (idx < autocomplete.items.lastIndex) {
+                            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+                        }
+                    }
+                }
+            }
         }
     }
 }

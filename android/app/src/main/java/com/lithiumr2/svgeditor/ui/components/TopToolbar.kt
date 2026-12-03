@@ -30,6 +30,7 @@ fun TopToolbar(
     fileName: String,
     isDirty: Boolean,
     viewBoxLabel: String,
+    onToggleDrawer: () -> Unit,
     onNew: () -> Unit,
     onOpen: () -> Unit,
     onSave: () -> Unit,
@@ -40,7 +41,7 @@ fun TopToolbar(
             .fillMaxWidth()
             .height(42.dp)
             .background(GrayPalette.BgRoot)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -48,13 +49,20 @@ fun TopToolbar(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            ToolbarIconButton(
+                icon = EditorIcons.MenuFolder,
+                contentDesc = "Explorador de carpeta",
+                onClick = onToggleDrawer
+            )
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = if (isDirty) "$fileName *" else fileName,
                 color = GrayPalette.TextPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -71,10 +79,10 @@ fun TopToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            ToolbarIconButton(icon = EditorIcons.NewFile, contentDesc = "New SVG", onClick = onNew)
-            ToolbarIconButton(icon = EditorIcons.OpenFile, contentDesc = "Open SVG", onClick = onOpen)
-            ToolbarIconButton(icon = EditorIcons.SaveFile, contentDesc = "Save SVG", onClick = onSave)
-            ToolbarIconButton(icon = EditorIcons.CopyCode, contentDesc = "Copy SVG", onClick = onCopy)
+            ToolbarIconButton(icon = EditorIcons.NewFile, contentDesc = "Nuevo SVG", onClick = onNew)
+            ToolbarIconButton(icon = EditorIcons.OpenFile, contentDesc = "Abrir .svg", onClick = onOpen)
+            ToolbarIconButton(icon = EditorIcons.SaveFile, contentDesc = "Guardar .svg", onClick = onSave)
+            ToolbarIconButton(icon = EditorIcons.CopyCode, contentDesc = "Copiar código", onClick = onCopy)
         }
     }
     HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
@@ -88,7 +96,7 @@ private fun ToolbarIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -96,7 +104,7 @@ private fun ToolbarIconButton(
             imageVector = icon,
             contentDescription = contentDesc,
             tint = GrayPalette.TextSecondary,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(17.dp)
         )
     }
 }

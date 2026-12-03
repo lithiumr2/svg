@@ -5,18 +5,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 
 object SvgSyntaxHighlighter {
-    // Paleta sintáctica sobria y desaturada sobre carcasa en escala de grises.
-    private val ColorPunctuation = Color(0xFF6E7681)
+    private val ColorPunctuation = Color(0xFF707880)
     private val ColorTagName = Color(0xFF8AB4F8)     // Azul pizarra suave
     private val ColorAttrName = Color(0xFFB0BEC5)    // Gris azulado
     private val ColorAttrValue = Color(0xFFA3BE8C)   // Verde salvia
-    private val ColorNumber = Color(0xFFD8B48A)      // Arena suave para coordenadas/números
+    private val ColorNumber = Color(0xFFD8B48A)      // Arena suave
     private val ColorComment = Color(0xFF666666)
+    private val ColorRegion = Color(0xFF90A4AE)      // Directivas #region / #endregion
     private val ColorText = Color(0xFFE0E0E0)
 
     private val commentRegex = Regex("""<!--([\s\S]*?)-->""")
@@ -78,7 +75,6 @@ object SvgSyntaxHighlighter {
                         }
                         builder.addStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
 
-                        // Resalta coordenadas y medidas numéricas dentro de los atributos
                         if (valEnd - valStart > 2) {
                             val inner = source.substring(valStart + 1, valEnd - 1)
                             numberRegex.findAll(inner).forEach { numMatch ->
@@ -95,24 +91,19 @@ object SvgSyntaxHighlighter {
         }
 
         commentRegex.findAll(source).forEach { commentMatch ->
+            val body = commentMatch.groups[1]?.value?.trim()?.lowercase().orEmpty()
+            val isRegion = body.startsWith("#region") || body.startsWith("#endregion")
             builder.addStyle(
-                SpanStyle(color = ColorComment, fontStyle = FontStyle.Italic),
+                SpanStyle(
+                    color = if (isRegion) ColorRegion else ColorComment,
+                    fontStyle = if (isRegion) FontStyle.Normal else FontStyle.Italic,
+                    fontWeight = if (isRegion) FontWeight.Medium else FontWeight.Normal
+                ),
                 commentMatch.range.first,
                 commentMatch.range.last + 1
             )
         }
 
         return builder.toAnnotatedString()
-    }
-}
-
-// VisualTransformation conserva exactamente los índices 1:1 (OffsetMapping.Identity)
-// para no desfasar el cursor ni los menús contextuales de copiar/pegar.
-class SvgSyntaxVisualTransformation : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        return TransformedText(
-            text = SvgSyntaxHighlighter.highlight(text.text),
-            offsetMapping = OffsetMapping.Identity
-        )
     }
 }

@@ -2,24 +2,34 @@ package com.lithiumr2.svgeditor.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -27,21 +37,33 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.lithiumr2.svgeditor.editor.CanvasBackground
+import com.lithiumr2.svgeditor.editor.FoldRegion
 import com.lithiumr2.svgeditor.editor.SvgLayerNode
 import com.lithiumr2.svgeditor.editor.SvgMetrics
 import com.lithiumr2.svgeditor.editor.SvgNativeBridge
+import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.editor.SvgTemplatePreset
 import com.lithiumr2.svgeditor.editor.SvgTemplates
 import com.lithiumr2.svgeditor.editor.SvgValidationResult
 import com.lithiumr2.svgeditor.editor.SvgValidator
 import com.lithiumr2.svgeditor.editor.ViewBoxBounds
+import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
+import com.lithiumr2.svgeditor.ui.components.EditorTabsBar
 import com.lithiumr2.svgeditor.ui.components.LayersSheet
 import com.lithiumr2.svgeditor.ui.components.NewTemplateDialog
+import com.lithiumr2.svgeditor.ui.components.ProjectDrawerContent
 import com.lithiumr2.svgeditor.ui.components.ShortcutKeyboardBar
 import com.lithiumr2.svgeditor.ui.components.SvgCodeEditor
 import com.lithiumr2.svgeditor.ui.components.SvgPreviewPane
@@ -49,62 +71,116 @@ import com.lithiumr2.svgeditor.ui.components.SvgShortcut
 import com.lithiumr2.svgeditor.ui.components.TopToolbar
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SvgEditorScreen(
-    fileName: String,
-    isDirty: Boolean,
-    codeState: TextFieldValue,
-    onCodeChange: (TextFieldValue) -> Unit,
+    folderName: String?,
+    workspaceFiles: List<WorkspaceSvgFile>,
+    tabs: List<SvgTabDocument>,
+    activeTab: SvgTabDocument,
+    onSelectFolder: () -> Unit,
+    onRefreshFolder: () -> Unit,
+    onCreateFileInFolder: (String) -> Unit,
+    onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onAddTab: () -> Unit,
+    onUpdateActiveTab: (SvgTabDocument) -> Unit,
     onApplyTemplate: (SvgTemplatePreset) -> Unit,
-    onOpenFile: () -> Unit,
+    onOpenSingleFile: () -> Unit,
     onSaveFile: () -> Unit,
-    onCopyCode: () -> Unit
+    onFlushAutosave: () -> Unit,
+    onCopyWholeSvg: () -> Unit,
+    onCutSelection: () -> Unit,
+    onCopySelection: () -> Unit,
+    onPasteAtCursor: () -> Unit
 ) {
     var lastValidSvg by remember { mutableStateOf(SvgTemplates.STARTER_TEMPLATE) }
     var lastValidViewBox by remember { mutableStateOf(ViewBoxBounds()) }
     var metrics by remember { mutableStateOf(SvgMetrics()) }
     var layers by remember { mutableStateOf<List<SvgLayerNode>>(emptyList()) }
+    var folds by remember { mutableStateOf<List<FoldRegion>>(emptyList()) }
     var validationError by remember { mutableStateOf<SvgValidationResult.Invalid?>(null) }
 
     var canvasBg by rememberSaveable { mutableStateOf(CanvasBackground.DARK) }
     var showGrid by rememberSaveable { mutableStateOf(false) }
-    var previewFraction by rememberSaveable { mutableFloatStateOf(0.42f) }
+    var previewFraction by rememberSaveable { mutableFloatStateOf(0.40f) }
 
     var showLayersSheet by remember { mutableStateOf(false) }
     var showNewDialog by remember { mutableStateOf(false) }
     var scrollRequestSeq by remember { mutableIntStateOf(0) }
     var scrollToLineRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
     val editorFocusRequester = remember { FocusRequester() }
-    val latestCodeState by rememberUpdatedState(codeState)
-    val latestOnCodeChange by rememberUpdatedState(onCodeChange)
 
-    // Debounce de 100 ms sobre el texto actual: consulta el motor C++ (JNI)
-    // y conserva el último SVG válido cuando el usuario está a mitad de una etiqueta.
-    LaunchedEffect(codeState.text) {
+    val latestActiveTab by rememberUpdatedState(activeTab)
+    val latestOnUpdateTab by rememberUpdatedState(onUpdateActiveTab)
+    val latestFlushAutosave by rememberUpdatedState(onFlushAutosave)
+
+    // Guardado automático en segundo plano (ON_PAUSE) para proteger cambios abiertos.
+    val lifecycleOwner = LocalContext.current as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        if (lifecycleOwner == null) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                latestFlushAutosave()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Autoguardado con debounce de 500 ms cuando la pestaña activa apunta a un archivo de la carpeta.
+    LaunchedEffect(activeTab.id, activeTab.textFieldValue.text, activeTab.fileUri) {
+        if (activeTab.fileUri != null && activeTab.isDirty) {
+            delay(500L)
+            latestFlushAutosave()
+        }
+    }
+
+    // Análisis rápido C++ (JNI) con debounce de 100 ms: valida, extrae capas y regiones plegables.
+    LaunchedEffect(activeTab.id, activeTab.textFieldValue.text) {
         delay(100L)
-        when (val result = SvgValidator.analyze(codeState.text)) {
+        when (val result = SvgValidator.analyze(activeTab.textFieldValue.text)) {
             is SvgValidationResult.Valid -> {
                 lastValidSvg = result.svgCode
                 lastValidViewBox = result.viewBox
                 metrics = result.metrics
                 layers = result.layers
+                folds = result.folds
                 validationError = null
             }
             is SvgValidationResult.Invalid -> {
                 metrics = result.metrics
                 layers = result.layers
+                folds = result.folds
                 validationError = result
             }
         }
     }
 
+    // Calcula (Línea, Columna) del cursor en tiempo real para la barra de estado.
+    val cursorPos = remember(activeTab.textFieldValue.text, activeTab.textFieldValue.selection) {
+        val text = activeTab.textFieldValue.text
+        val offset = activeTab.textFieldValue.selection.start.coerceIn(0, text.length)
+        val before = text.substring(0, offset)
+        val line = before.count { it == '\n' } + 1
+        val lastNl = before.lastIndexOf('\n')
+        val col = if (lastNl == -1) offset + 1 else offset - lastNl
+        line to col
+    }
+
     fun insertShortcut(shortcut: SvgShortcut) {
-        val current = latestCodeState
-        val text = current.text
-        val start = current.selection.min.coerceIn(0, text.length)
-        val end = current.selection.max.coerceIn(0, text.length)
+        val cur = latestActiveTab
+        val tfv = cur.textFieldValue
+        val text = tfv.text
+        val start = tfv.selection.min.coerceIn(0, text.length)
+        val end = tfv.selection.max.coerceIn(0, text.length)
         val updated = buildString {
             append(text.substring(0, start))
             append(shortcut.snippet)
@@ -112,30 +188,29 @@ fun SvgEditorScreen(
         }
         val caretPos = (start + shortcut.snippet.length - shortcut.cursorOffsetFromEnd)
             .coerceIn(0, updated.length)
-        latestOnCodeChange(
-            TextFieldValue(
-                text = updated,
-                selection = TextRange(caretPos)
-            )
+        latestOnUpdateTab(
+            cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caretPos)))
         )
     }
 
     fun jumpToLine(lineNumber: Int) {
-        val text = latestCodeState.text
+        val cur = latestActiveTab
+        val text = cur.textFieldValue.text
         var currentLine = 1
         var offset = 0
         while (offset < text.length && currentLine < lineNumber) {
             if (text[offset] == '\n') currentLine++
             offset++
         }
-        // Avanza sobre la indentación inicial para posicionar el cursor en '<'
         while (offset < text.length && text[offset] == ' ') {
             offset++
         }
-        latestOnCodeChange(
-            latestCodeState.copy(
-                selection = TextRange(offset),
-                composition = null
+        latestOnUpdateTab(
+            cur.copy(
+                textFieldValue = cur.textFieldValue.copy(
+                    selection = TextRange(offset),
+                    composition = null
+                )
             )
         )
         scrollRequestSeq++
@@ -143,111 +218,194 @@ fun SvgEditorScreen(
         editorFocusRequester.requestFocus()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(GrayPalette.BgRoot)
-            .systemBarsPadding()
-            .imePadding()
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // Solo permite gesto táctil para cerrar el cajón cuando ya está abierto,
+        // evitando choques con el scroll horizontal del editor o la barra de atajos.
+        gesturesEnabled = drawerState.isOpen,
+        drawerContent = {
+            ProjectDrawerContent(
+                folderName = folderName,
+                files = workspaceFiles,
+                activeUriString = activeTab.fileUri?.toString(),
+                onSelectFolder = onSelectFolder,
+                onRefreshFolder = onRefreshFolder,
+                onCreateFileInFolder = { name ->
+                    onCreateFileInFolder(name)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenWorkspaceFile = { file ->
+                    onOpenWorkspaceFile(file)
+                    scope.launch { drawerState.close() }
+                }
+            )
+        }
     ) {
-        TopToolbar(
-            fileName = fileName,
-            isDirty = isDirty,
-            viewBoxLabel = lastValidViewBox.label,
-            onNew = { showNewDialog = true },
-            onOpen = onOpenFile,
-            onSave = onSaveFile,
-            onCopy = onCopyCode
-        )
-
-        BoxWithConstraints(
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+                .fillMaxSize()
+                .background(GrayPalette.BgRoot)
+                .systemBarsPadding()
+                .imePadding()
         ) {
-            val totalHeightPx = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f)
-            val previewHeight = maxHeight * previewFraction
+            TopToolbar(
+                fileName = activeTab.title,
+                isDirty = activeTab.isDirty,
+                viewBoxLabel = lastValidViewBox.label,
+                onToggleDrawer = {
+                    scope.launch {
+                        if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                    }
+                },
+                onNew = { showNewDialog = true },
+                onOpen = onOpenSingleFile,
+                onSave = onSaveFile,
+                onCopy = onCopyWholeSvg
+            )
 
-            Column(modifier = Modifier.fillMaxSize()) {
-                SvgPreviewPane(
-                    validSvg = lastValidSvg,
-                    viewBox = lastValidViewBox,
-                    metrics = metrics,
-                    validationError = validationError,
-                    canvasBg = canvasBg,
-                    showGrid = showGrid,
-                    onCycleBackground = { canvasBg = canvasBg.next() },
-                    onToggleGrid = { showGrid = !showGrid },
-                    onFormatClick = {
-                        val formatted = SvgNativeBridge.format(latestCodeState.text, minify = false)
-                        latestOnCodeChange(
-                            TextFieldValue(
-                                text = formatted,
-                                selection = TextRange(0)
-                            )
-                        )
-                    },
-                    onMinifyClick = {
-                        val minified = SvgNativeBridge.format(latestCodeState.text, minify = true)
-                        latestOnCodeChange(
-                            TextFieldValue(
-                                text = minified,
-                                selection = TextRange(0)
-                            )
-                        )
-                    },
-                    onOpenLayers = { showLayersSheet = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(previewHeight)
-                )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                val totalHeightPx = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f)
+                val previewHeight = maxHeight * previewFraction
 
-                // Divisor horizontal arrastrable (mantiene intacto el estado del editor)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(18.dp)
-                        .background(GrayPalette.BgElevated)
-                        .pointerInput(totalHeightPx) {
-                            detectVerticalDragGestures { change, dragAmount ->
-                                change.consume()
-                                previewFraction = (previewFraction + dragAmount / totalHeightPx)
-                                    .coerceIn(0.18f, 0.72f)
-                            }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    SvgPreviewPane(
+                        validSvg = lastValidSvg,
+                        viewBox = lastValidViewBox,
+                        metrics = metrics,
+                        validationError = validationError,
+                        canvasBg = canvasBg,
+                        showGrid = showGrid,
+                        onCycleBackground = { canvasBg = canvasBg.next() },
+                        onToggleGrid = { showGrid = !showGrid },
+                        onFormatClick = {
+                            val cur = latestActiveTab
+                            val formatted = SvgNativeBridge.format(cur.textFieldValue.text, minify = false)
+                            latestOnUpdateTab(
+                                cur.applyEdit(TextFieldValue(text = formatted, selection = TextRange(0)))
+                            )
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    HorizontalDivider(
-                        modifier = Modifier.align(Alignment.TopCenter),
-                        thickness = 1.dp,
-                        color = GrayPalette.BorderSubtle
+                        onMinifyClick = {
+                            val cur = latestActiveTab
+                            val minified = SvgNativeBridge.format(cur.textFieldValue.text, minify = true)
+                            latestOnUpdateTab(
+                                cur.applyEdit(TextFieldValue(text = minified, selection = TextRange(0)))
+                            )
+                        },
+                        onOpenLayers = { showLayersSheet = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(previewHeight)
                     )
+
+                    // Divisor horizontal arrastrable
                     Box(
                         modifier = Modifier
-                            .width(36.dp)
-                            .height(3.dp)
-                            .background(GrayPalette.TextMuted, RoundedCornerShape(2.dp))
+                            .fillMaxWidth()
+                            .height(16.dp)
+                            .background(GrayPalette.BgElevated)
+                            .pointerInput(totalHeightPx) {
+                                detectVerticalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    previewFraction = (previewFraction + dragAmount / totalHeightPx)
+                                        .coerceIn(0.18f, 0.70f)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HorizontalDivider(
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            thickness = 1.dp,
+                            color = GrayPalette.BorderSubtle
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(3.dp)
+                                .background(GrayPalette.TextMuted, RoundedCornerShape(2.dp))
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            thickness = 1.dp,
+                            color = GrayPalette.BorderSubtle
+                        )
+                    }
+
+                    EditorTabsBar(
+                        tabs = tabs,
+                        activeTabId = activeTab.id,
+                        onSelectTab = onSelectTab,
+                        onCloseTab = onCloseTab,
+                        onAddTab = onAddTab
                     )
-                    HorizontalDivider(
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        thickness = 1.dp,
-                        color = GrayPalette.BorderSubtle
+
+                    SvgCodeEditor(
+                        value = activeTab.textFieldValue,
+                        folds = folds,
+                        foldedLines = activeTab.foldedLines,
+                        onValueChange = { next ->
+                            latestOnUpdateTab(latestActiveTab.applyEdit(next))
+                        },
+                        onToggleFold = { startLine ->
+                            latestOnUpdateTab(latestActiveTab.toggleFold(startLine))
+                        },
+                        scrollToLineRequest = scrollToLineRequest,
+                        focusRequester = editorFocusRequester,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
                 }
+            }
 
-                SvgCodeEditor(
-                    value = codeState,
-                    onValueChange = onCodeChange,
-                    scrollToLineRequest = scrollToLineRequest,
-                    focusRequester = editorFocusRequester,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+            // Franja inferior de diagnóstico XML + posición (Línea : Columna)
+            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GrayPalette.BgRoot)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (validationError != null) {
+                        "Error en (${validationError!!.line}, ${validationError!!.col}): ${validationError!!.message}"
+                    } else if (activeTab.fileUri != null) {
+                        if (activeTab.isDirty) "Guardando…" else "Guardado en carpeta"
+                    } else {
+                        "XML válido · ${metrics.nodeCount} nodos"
+                    },
+                    color = if (validationError != null) GrayPalette.TextBright else GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Ln ${cursorPos.first} : Col ${cursorPos.second}",
+                    color = GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
                 )
             }
-        }
 
-        ShortcutKeyboardBar(onInsert = ::insertShortcut)
+            ShortcutKeyboardBar(
+                canUndo = activeTab.canUndo(),
+                canRedo = activeTab.canRedo(),
+                onUndo = { latestOnUpdateTab(latestActiveTab.undo()) },
+                onRedo = { latestOnUpdateTab(latestActiveTab.redo()) },
+                onCut = onCutSelection,
+                onCopySelection = onCopySelection,
+                onPaste = onPasteAtCursor,
+                onInsert = ::insertShortcut
+            )
+        }
     }
 
     if (showLayersSheet) {
@@ -258,26 +416,20 @@ fun SvgEditorScreen(
                 jumpToLine(node.startLine)
             },
             onToggleVisibility = { node ->
-                val updated = SvgValidator.toggleLayerVisibility(latestCodeState.text, node.startLine)
-                latestOnCodeChange(
-                    TextFieldValue(
-                        text = updated,
-                        selection = TextRange(latestCodeState.selection.start.coerceAtMost(updated.length))
-                    )
-                )
+                val cur = latestActiveTab
+                val updated = SvgValidator.toggleLayerVisibility(cur.textFieldValue.text, node.startLine)
+                val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
+                latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
             },
             onDuplicateLayer = { node ->
+                val cur = latestActiveTab
                 val updated = SvgValidator.duplicateLayerBlock(
-                    latestCodeState.text,
+                    cur.textFieldValue.text,
                     node.startLine,
                     node.endLine
                 )
-                latestOnCodeChange(
-                    TextFieldValue(
-                        text = updated,
-                        selection = TextRange(latestCodeState.selection.start.coerceAtMost(updated.length))
-                    )
-                )
+                val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
+                latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
             },
             onDismiss = { showLayersSheet = false }
         )
@@ -285,8 +437,8 @@ fun SvgEditorScreen(
 
     if (showNewDialog) {
         NewTemplateDialog(
-            fileName = fileName,
-            isDirty = isDirty,
+            fileName = activeTab.title,
+            isDirty = activeTab.isDirty,
             onConfirmTemplate = { preset ->
                 showNewDialog = false
                 onApplyTemplate(preset)

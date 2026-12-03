@@ -19,21 +19,23 @@ sealed interface SvgValidationResult {
         val svgCode: String,
         val viewBox: ViewBoxBounds,
         val metrics: SvgMetrics,
-        val layers: List<SvgLayerNode>
+        val layers: List<SvgLayerNode>,
+        val folds: List<FoldRegion>
     ) : SvgValidationResult
 
     data class Invalid(
         val line: Int,
+        val col: Int,
         val message: String,
         val metrics: SvgMetrics,
-        val layers: List<SvgLayerNode>
+        val layers: List<SvgLayerNode>,
+        val folds: List<FoldRegion>
     ) : SvgValidationResult
 }
 
 object SvgValidator {
 
-    // Delega el análisis léxico/estructural al motor nativo en C++ (JNI)
-    // conservando métricas y árbol de capas incluso cuando el XML está incompleto.
+    // Delega la validación, métricas y detección de plegado al motor nativo C++.
     fun analyze(raw: String): SvgValidationResult {
         val analysis = SvgNativeBridge.analyze(raw)
         return if (analysis.valid) {
@@ -41,19 +43,21 @@ object SvgValidator {
                 svgCode = raw.trim(),
                 viewBox = analysis.viewBox,
                 metrics = analysis.metrics,
-                layers = analysis.layers
+                layers = analysis.layers,
+                folds = analysis.folds
             )
         } else {
             SvgValidationResult.Invalid(
                 line = analysis.errorLine,
+                col = analysis.errorCol,
                 message = analysis.errorMessage.ifBlank { "Sintaxis XML incompleta" },
                 metrics = analysis.metrics,
-                layers = analysis.layers
+                layers = analysis.layers,
+                folds = analysis.folds
             )
         }
     }
 
-    // Alterna display="none" en la línea de apertura de la capa seleccionada.
     fun toggleLayerVisibility(source: String, startLine: Int): String {
         val lines = source.split('\n').toMutableList()
         val idx = (startLine - 1).coerceIn(0, lines.lastIndex)
@@ -72,7 +76,6 @@ object SvgValidator {
         return lines.joinToString("\n")
     }
 
-    // Duplica un elemento completo (una línea o un bloque <g>...</g> multilínea) debajo del original.
     fun duplicateLayerBlock(source: String, startLine: Int, endLine: Int): String {
         val lines = source.split('\n').toMutableList()
         val from = (startLine - 1).coerceIn(0, lines.lastIndex)

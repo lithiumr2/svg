@@ -12,6 +12,13 @@ data class SvgLayerNode(
     val selfClosing: Boolean
 )
 
+data class FoldRegion(
+    val startLine: Int,
+    val endLine: Int,
+    val label: String,
+    val kind: String
+)
+
 data class SvgMetrics(
     val nodeCount: Int = 0,
     val lineCount: Int = 1,
@@ -21,14 +28,16 @@ data class SvgMetrics(
 data class NativeSvgAnalysis(
     val valid: Boolean,
     val errorLine: Int,
+    val errorCol: Int,
     val errorMessage: String,
     val metrics: SvgMetrics,
     val viewBox: ViewBoxBounds,
-    val layers: List<SvgLayerNode>
+    val layers: List<SvgLayerNode>,
+    val folds: List<FoldRegion>
 )
 
-// Puente JNI hacia la librería C++ "svgengine".
-// Se encarga de cargar el .so una sola vez y convertir el JSON nativo a modelos Kotlin.
+// Puente JNI hacia el motor nativo C++ "svgengine".
+// Carga el binario .so una vez y traduce la salida JSON nativa a modelos inmutables de Kotlin.
 object SvgNativeBridge {
     init {
         System.loadLibrary("svgengine")
@@ -66,9 +75,26 @@ object SvgNativeBridge {
             )
         }
 
+        val foldsArr = root.optJSONArray("folds")
+        val folds = ArrayList<FoldRegion>(foldsArr?.length() ?: 0)
+        if (foldsArr != null) {
+            for (i in 0 until foldsArr.length()) {
+                val item = foldsArr.getJSONObject(i)
+                folds.add(
+                    FoldRegion(
+                        startLine = item.getInt("startLine"),
+                        endLine = item.getInt("endLine"),
+                        label = item.optString("label", ""),
+                        kind = item.optString("kind", "tag")
+                    )
+                )
+            }
+        }
+
         return NativeSvgAnalysis(
             valid = root.getBoolean("valid"),
             errorLine = root.optInt("errorLine", 1),
+            errorCol = root.optInt("errorCol", 1),
             errorMessage = root.optString("errorMessage", ""),
             metrics = SvgMetrics(
                 nodeCount = root.optInt("nodeCount", 0),
@@ -76,7 +102,8 @@ object SvgNativeBridge {
                 byteCount = root.optInt("byteCount", 0)
             ),
             viewBox = viewBox,
-            layers = layers
+            layers = layers,
+            folds = folds
         )
     }
 

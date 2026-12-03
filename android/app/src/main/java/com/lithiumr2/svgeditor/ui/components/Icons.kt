@@ -10,6 +10,67 @@ import androidx.compose.ui.unit.dp
 
 object EditorIcons {
 
+    val MenuFolder: ImageVector by lazy {
+        vector("MenuFolder") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(3f, 6f); lineTo(21f, 6f)
+                moveTo(3f, 12f); lineTo(21f, 12f)
+                moveTo(3f, 18f); lineTo(21f, 18f)
+            }
+        }
+    }
+
+    val Refresh: ImageVector by lazy {
+        vector("Refresh") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(20f, 12f)
+                arcTo(8f, 8f, 0f, true, true, 17.6f, 6.3f)
+                moveTo(20f, 4f); lineTo(20f, 8f); lineTo(16f, 8f)
+            }
+        }
+    }
+
+    val Undo: ImageVector by lazy {
+        vector("Undo") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 7f); lineTo(4f, 11f); lineTo(9f, 15f)
+                moveTo(4f, 11f); lineTo(15f, 11f)
+                arcTo(4f, 4f, 0f, false, true, 15f, 19f)
+                lineTo(12f, 19f)
+            }
+        }
+    }
+
+    val Redo: ImageVector by lazy {
+        vector("Redo") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(15f, 7f); lineTo(20f, 11f); lineTo(15f, 15f)
+                moveTo(20f, 11f); lineTo(9f, 11f)
+                arcTo(4f, 4f, 0f, false, false, 9f, 19f)
+                lineTo(12f, 19f)
+            }
+        }
+    }
+
     val NewFile: ImageVector by lazy {
         vector("NewFile") {
             path(

@@ -1,19 +1,70 @@
 package com.lithiumr2.svgeditor.editor
 
+data class SvgTemplatePreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val code: String
+)
+
 object SvgTemplates {
     const val DEFAULT_FILE_NAME = "untitled.svg"
 
     val STARTER_TEMPLATE = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
-  <rect x="3" y="3" width="26" height="26" rx="2" stroke="#e0e0e0" stroke-width="1.5" />
-  <circle cx="16" cy="16" r="7" stroke="#ffffff" stroke-width="1.5" />
-  <path d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="#999999" stroke-width="1.5" stroke-linecap="round" />
+  <rect id="frame" x="3" y="3" width="26" height="26" rx="2" stroke="#e0e0e0" stroke-width="1.5" />
+  <circle id="core" cx="16" cy="16" r="7" stroke="#ffffff" stroke-width="1.5" />
+  <path id="crosshair" d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="#999999" stroke-width="1.5" stroke-linecap="round" />
 </svg>
     """.trimIndent()
 
-    val BLANK_TEMPLATE = """
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <path d="" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+    val PRESETS = listOf(
+        SvgTemplatePreset(
+            id = "16",
+            label = "16×16",
+            subtitle = "Icono compacto (viewBox 0 0 16 16)",
+            code = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <rect id="bounds" x="2" y="2" width="12" height="12" rx="1.5" stroke="#e0e0e0" stroke-width="1.25" />
+  <path id="mark" d="M5 8 H11" stroke="#ffffff" stroke-width="1.25" stroke-linecap="round" />
 </svg>
-    """.trimIndent()
+            """.trimIndent()
+        ),
+        SvgTemplatePreset(
+            id = "32",
+            label = "32×32",
+            subtitle = "Estándar UI (viewBox 0 0 32 32)",
+            code = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <path id="shape" d="M6 16 H26" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
+            """.trimIndent()
+        ),
+        SvgTemplatePreset(
+            id = "64",
+            label = "64×64",
+            subtitle = "Lienzo detallado (viewBox 0 0 64 64)",
+            code = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect id="panel" x="6" y="6" width="52" height="52" rx="4" stroke="#999999" stroke-width="1.5" />
+  <circle id="ring" cx="32" cy="32" r="14" stroke="#ffffff" stroke-width="2" />
+</svg>
+            """.trimIndent()
+        ),
+        SvgTemplatePreset(
+            id = "sprite",
+            label = "Sprite <g>",
+            subtitle = "Grupos organizados por capas",
+            code = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <g id="layer-base">
+    <rect id="bg-box" x="4" y="4" width="24" height="24" rx="3" stroke="#666666" stroke-width="1.5" />
+  </g>
+  <g id="layer-accent">
+    <circle id="dot" cx="16" cy="16" r="5" fill="#e0e0e0" />
+  </g>
+</svg>
+            """.trimIndent()
+        )
+    )
 }

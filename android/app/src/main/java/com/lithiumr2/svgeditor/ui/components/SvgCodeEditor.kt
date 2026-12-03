@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -15,10 +14,16 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.TextFieldValue
@@ -32,11 +37,25 @@ import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 fun SvgCodeEditor(
     value: TextFieldValue,
     onValueChange: (TextFieldValue) -> Unit,
+    scrollToLineRequest: Pair<Int, Int>?,
+    focusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     val visualTransformation = remember { SvgSyntaxVisualTransformation() }
+
+    // rememberUpdatedState evita que closures obsoletas pisen el TextFieldValue
+    // durante recomposiciones por apertura de teclado, menú contextual o arrastre del divisor.
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    val lineHeightPx = with(LocalDensity.current) { 20.sp.toPx() }
+
+    LaunchedEffect(scrollToLineRequest) {
+        val req = scrollToLineRequest ?: return@LaunchedEffect
+        val targetY = ((req.first - 1).coerceAtLeast(0) * lineHeightPx).toInt()
+        verticalScroll.animateScrollTo(targetY)
+    }
 
     val lineCount = remember(value.text) {
         value.text.count { it == '\n' } + 1
@@ -51,7 +70,7 @@ fun SvgCodeEditor(
             .fillMaxSize()
             .background(GrayPalette.BgRoot)
     ) {
-        // Line numbers gutter
+        // Columna sincronizada de números de línea
         Column(
             modifier = Modifier
                 .fillMaxHeight()
@@ -73,7 +92,7 @@ fun SvgCodeEditor(
             }
         }
 
-        // Editable syntax-highlighted SVG text
+        // Campo de texto preservando selección/composición del IME y menú contextual
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -84,8 +103,10 @@ fun SvgCodeEditor(
         ) {
             BasicTextField(
                 value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.widthIn(min = 300.dp),
+                onValueChange = { next -> latestOnValueChange(next) },
+                modifier = Modifier
+                    .widthIn(min = 320.dp)
+                    .focusRequester(focusRequester),
                 textStyle = TextStyle(
                     color = GrayPalette.TextPrimary,
                     fontFamily = FontFamily.Monospace,

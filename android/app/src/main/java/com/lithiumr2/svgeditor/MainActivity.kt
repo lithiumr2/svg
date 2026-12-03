@@ -14,7 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -34,10 +34,12 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SvgEditorTheme {
-                var fileName by remember { mutableStateOf(SvgTemplates.DEFAULT_FILE_NAME) }
-                var isDirty by remember { mutableStateOf(false) }
-                var activeUri by remember { mutableStateOf<Uri?>(null) }
-                var codeState by remember {
+                // rememberSaveable + TextFieldValue.Saver protege el código y la selección
+                // ante rotaciones o recreaciones del sistema mientras se edita.
+                var fileName by rememberSaveable { mutableStateOf(SvgTemplates.DEFAULT_FILE_NAME) }
+                var isDirty by rememberSaveable { mutableStateOf(false) }
+                var activeUriString by rememberSaveable { mutableStateOf<String?>(null) }
+                var codeState by rememberSaveable(stateSaver = TextFieldValue.Saver) {
                     mutableStateOf(
                         TextFieldValue(
                             text = SvgTemplates.STARTER_TEMPLATE,
@@ -52,7 +54,7 @@ class MainActivity : ComponentActivity() {
                     if (uri != null) {
                         val content = readTextFromUri(uri)
                         if (content != null) {
-                            activeUri = uri
+                            activeUriString = uri.toString()
                             fileName = queryDisplayName(uri) ?: "imported.svg"
                             codeState = TextFieldValue(content, TextRange(0))
                             isDirty = false
@@ -65,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 ) { uri ->
                     if (uri != null) {
                         if (writeTextToUri(uri, codeState.text)) {
-                            activeUri = uri
+                            activeUriString = uri.toString()
                             fileName = queryDisplayName(uri) ?: fileName
                             isDirty = false
                         }
@@ -82,12 +84,12 @@ class MainActivity : ComponentActivity() {
                         }
                         codeState = next
                     },
-                    onNewFile = {
-                        activeUri = null
+                    onApplyTemplate = { preset ->
+                        activeUriString = null
                         fileName = SvgTemplates.DEFAULT_FILE_NAME
                         codeState = TextFieldValue(
-                            text = SvgTemplates.BLANK_TEMPLATE,
-                            selection = TextRange(SvgTemplates.BLANK_TEMPLATE.indexOf("d=\"") + 3)
+                            text = preset.code,
+                            selection = TextRange(0)
                         )
                         isDirty = false
                     },
@@ -95,8 +97,8 @@ class MainActivity : ComponentActivity() {
                         openLauncher.launch(arrayOf("image/svg+xml", "text/xml", "application/xml", "*/*"))
                     },
                     onSaveFile = {
-                        val current = activeUri
-                        if (current != null && writeTextToUri(current, codeState.text)) {
+                        val currentUri = activeUriString?.let { Uri.parse(it) }
+                        if (currentUri != null && writeTextToUri(currentUri, codeState.text)) {
                             isDirty = false
                         } else {
                             createLauncher.launch(fileName)

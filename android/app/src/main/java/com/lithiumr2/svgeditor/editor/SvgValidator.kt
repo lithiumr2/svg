@@ -1,10 +1,5 @@
 package com.lithiumr2.svgeditor.editor
 
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserException
-import org.xmlpull.v1.XmlPullParserFactory
-import java.io.StringReader
-
 data class ViewBoxBounds(
     val minX: Float = 0f,
     val minY: Float = 0f,
@@ -22,87 +17,68 @@ data class ViewBoxBounds(
 sealed interface SvgValidationResult {
     data class Valid(
         val svgCode: String,
-        val viewBox: ViewBoxBounds
+        val viewBox: ViewBoxBounds,
+        val metrics: SvgMetrics,
+        val layers: List<SvgLayerNode>
     ) : SvgValidationResult
 
     data class Invalid(
         val line: Int,
-        val message: String
+        val message: String,
+        val metrics: SvgMetrics,
+        val layers: List<SvgLayerNode>
     ) : SvgValidationResult
 }
 
 object SvgValidator {
 
-    fun validate(raw: String): SvgValidationResult {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
-            return SvgValidationResult.Invalid(line = 1, message = "Empty SVG document")
-        }
-
-        return try {
-            val factory = XmlPullParserFactory.newInstance().apply {
-                isNamespaceAware = true
-            }
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(trimmed))
-
-            var rootChecked = false
-            var viewBox = ViewBoxBounds()
-            var event = parser.eventType
-
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && !rootChecked) {
-                    rootChecked = true
-                    if (!parser.name.equals("svg", ignoreCase = true)) {
-                        return SvgValidationResult.Invalid(
-                            line = parser.lineNumber.coerceAtLeast(1),
-                            message = "Root element must be <svg>"
-                        )
-                    }
-                    val vbAttr = parser.getAttributeValue(null, "viewBox")
-                    val wAttr = parser.getAttributeValue(null, "width")
-                    val hAttr = parser.getAttributeValue(null, "height")
-                    viewBox = parseViewBox(vbAttr, wAttr, hAttr)
-                }
-                event = parser.next()
-            }
-
-            if (!rootChecked) {
-                SvgValidationResult.Invalid(line = 1, message = "Missing <svg> root")
-            } else {
-                SvgValidationResult.Valid(svgCode = trimmed, viewBox = viewBox)
-            }
-        } catch (e: XmlPullParserException) {
-            val line = e.lineNumber.takeIf { it > 0 } ?: 1
-            val rawMsg = e.message?.substringBefore(" (position:")?.trim()
-                ?: "Incomplete XML syntax"
-            SvgValidationResult.Invalid(line = line, message = rawMsg)
-        } catch (e: Exception) {
+    // Delega el análisis léxico/estructural al motor nativo en C++ (JNI)
+    // conservando métricas y árbol de capas incluso cuando el XML está incompleto.
+    fun analyze(raw: String): SvgValidationResult {
+        val analysis = SvgNativeBridge.analyze(raw)
+        return if (analysis.valid) {
+            SvgValidationResult.Valid(
+                svgCode = raw.trim(),
+                viewBox = analysis.viewBox,
+                metrics = analysis.metrics,
+                layers = analysis.layers
+            )
+        } else {
             SvgValidationResult.Invalid(
-                line = 1,
-                message = e.message ?: "Invalid SVG markup"
+                line = analysis.errorLine,
+                message = analysis.errorMessage.ifBlank { "Sintaxis XML incompleta" },
+                metrics = analysis.metrics,
+                layers = analysis.layers
             )
         }
     }
 
-    private fun parseViewBox(
-        viewBoxAttr: String?,
-        widthAttr: String?,
-        heightAttr: String?
-    ): ViewBoxBounds {
-        if (!viewBoxAttr.isNullOrBlank()) {
-            val parts = viewBoxAttr.trim()
-                .split(Regex("[\\s,]+"))
-                .mapNotNull { it.toFloatOrNull() }
-            if (parts.size == 4 && parts[2] > 0f && parts[3] > 0f) {
-                return ViewBoxBounds(parts[0], parts[1], parts[2], parts[3])
+    // Alterna display="none" en la línea de apertura de la capa seleccionada.
+    fun toggleLayerVisibility(source: String, startLine: Int): String {
+        val lines = source.split('\n').toMutableList()
+        val idx = (startLine - 1).coerceIn(0, lines.lastIndex)
+        val line = lines[idx]
+
+        val displayRegex = Regex("""\s+display\s*=\s*("none"|'none')""", RegexOption.IGNORE_CASE)
+        lines[idx] = if (displayRegex.containsMatchIn(line)) {
+            displayRegex.replace(line, "")
+        } else {
+            when {
+                line.contains("/>") -> line.replaceFirst("/>", """ display="none" />""")
+                line.contains(">") -> line.replaceFirst(">", """ display="none">""")
+                else -> line
             }
         }
-        val w = widthAttr?.replace(Regex("[^0-9.]"), "")?.toFloatOrNull()
-        val h = heightAttr?.replace(Regex("[^0-9.]"), "")?.toFloatOrNull()
-        if (w != null && h != null && w > 0f && h > 0f) {
-            return ViewBoxBounds(0f, 0f, w, h)
-        }
-        return ViewBoxBounds(0f, 0f, 32f, 32f)
+        return lines.joinToString("\n")
+    }
+
+    // Duplica un elemento completo (una línea o un bloque <g>...</g> multilínea) debajo del original.
+    fun duplicateLayerBlock(source: String, startLine: Int, endLine: Int): String {
+        val lines = source.split('\n').toMutableList()
+        val from = (startLine - 1).coerceIn(0, lines.lastIndex)
+        val to = (endLine - 1).coerceIn(from, lines.lastIndex)
+        val block = lines.subList(from, to + 1).toList()
+        lines.addAll(to + 1, block)
+        return lines.joinToString("\n")
     }
 }

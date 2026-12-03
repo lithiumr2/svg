@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lithiumr2.svgeditor.editor.CanvasBackground
 import com.lithiumr2.svgeditor.editor.SvgHtmlTemplate
+import com.lithiumr2.svgeditor.editor.SvgMetrics
 import com.lithiumr2.svgeditor.editor.SvgValidationResult
 import com.lithiumr2.svgeditor.editor.ViewBoxBounds
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
@@ -42,13 +43,15 @@ import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 fun SvgPreviewPane(
     validSvg: String,
     viewBox: ViewBoxBounds,
+    metrics: SvgMetrics,
     validationError: SvgValidationResult.Invalid?,
     canvasBg: CanvasBackground,
     showGrid: Boolean,
-    microSizePx: Int,
     onCycleBackground: () -> Unit,
     onToggleGrid: () -> Unit,
-    onCycleMicroSize: () -> Unit,
+    onFormatClick: () -> Unit,
+    onMinifyClick: () -> Unit,
+    onOpenLayers: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -56,11 +59,11 @@ fun SvgPreviewPane(
 
     fun pushToWebView(wv: WebView) {
         val b64 = Base64.encodeToString(validSvg.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val js = "window.updateSvg('$b64', ${viewBox.minX}, ${viewBox.minY}, ${viewBox.width}, ${viewBox.height}, '${canvasBg.id}', $showGrid, $microSizePx);"
+        val js = "window.updateSvg('$b64', ${viewBox.minX}, ${viewBox.minY}, ${viewBox.width}, ${viewBox.height}, '${canvasBg.id}', $showGrid);"
         wv.evaluateJavascript(js, null)
     }
 
-    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, microSizePx, isShellReady) {
+    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, isShellReady) {
         val wv = webViewRef
         if (wv != null && isShellReady) {
             pushToWebView(wv)
@@ -95,7 +98,7 @@ fun SvgPreviewPane(
             }
         )
 
-        // Top-left: background cycle
+        // Esquina superior izquierda: alternar fondo del lienzo
         CornerControlChip(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -104,7 +107,7 @@ fun SvgPreviewPane(
         ) {
             Icon(
                 imageVector = EditorIcons.ContrastBg,
-                contentDescription = "Cycle canvas background",
+                contentDescription = "Fondo del lienzo",
                 tint = GrayPalette.TextPrimary,
                 modifier = Modifier.size(14.dp)
             )
@@ -116,7 +119,7 @@ fun SvgPreviewPane(
             )
         }
 
-        // Top-right: viewBox reference grid toggle
+        // Esquina superior derecha: alternar rejilla de referencia
         CornerControlChip(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -126,7 +129,7 @@ fun SvgPreviewPane(
         ) {
             Icon(
                 imageVector = EditorIcons.Grid,
-                contentDescription = "Toggle grid",
+                contentDescription = "Rejilla",
                 tint = if (showGrid) GrayPalette.TextBright else GrayPalette.TextSecondary,
                 modifier = Modifier.size(14.dp)
             )
@@ -138,17 +141,17 @@ fun SvgPreviewPane(
             )
         }
 
-        // Bottom-left: discreet incomplete XML indicator (keeps last valid render visible)
-        if (validationError != null) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-                    .background(GrayPalette.BgElevated.copy(alpha = 0.94f), RoundedCornerShape(3.dp))
-                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        // Esquina inferior izquierda: error XML de C++ (o métricas discretas si es válido)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(8.dp)
+                .background(GrayPalette.BgElevated.copy(alpha = 0.92f), RoundedCornerShape(3.dp))
+                .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (validationError != null) {
                 Text(
                     text = "L${validationError.line} · ${validationError.message}",
                     color = GrayPalette.TextPrimary,
@@ -157,22 +160,63 @@ fun SvgPreviewPane(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            } else {
+                Text(
+                    text = "${metrics.nodeCount}n · ${metrics.byteCount}B",
+                    color = GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
             }
         }
 
-        // Bottom-right: actual pixel scale selector (16px / 24px / 32px)
-        CornerControlChip(
+        // Esquina inferior derecha: Formatear / Minificar (C++) y Hoja de Capas
+        Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(8.dp),
-            onClick = onCycleMicroSize
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "${microSizePx}px",
-                color = GrayPalette.TextPrimary,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp
-            )
+            CornerControlChip(onClick = onFormatClick) {
+                Icon(
+                    imageVector = EditorIcons.FormatCode,
+                    contentDescription = "Formatear SVG",
+                    tint = GrayPalette.TextSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Fmt",
+                    color = GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
+
+            CornerControlChip(onClick = onMinifyClick) {
+                Text(
+                    text = "Min",
+                    color = GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
+
+            CornerControlChip(onClick = onOpenLayers) {
+                Icon(
+                    imageVector = EditorIcons.Layers,
+                    contentDescription = "Capas SVG",
+                    tint = GrayPalette.TextPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Capas (${metrics.nodeCount})",
+                    color = GrayPalette.TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
         }
     }
 }

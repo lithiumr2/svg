@@ -4,7 +4,7 @@ enum class CanvasBackground(val id: String, val label: String) {
     DARK("dark", "#141414"),
     MID("mid", "#2a2a2a"),
     LIGHT("light", "#dcdcdc"),
-    CHECKER("checker", "Grid");
+    CHECKER("checker", "Trama");
 
     fun next(): CanvasBackground {
         val all = entries
@@ -14,6 +14,7 @@ enum class CanvasBackground(val id: String, val label: String) {
 
 object SvgHtmlTemplate {
 
+    // Plantilla HTML5 única residente en memoria para evitar parpadeos y lecturas de disco.
     fun buildShellHtml(): String = """
 <!doctype html>
 <html>
@@ -51,8 +52,6 @@ object SvgHtmlTemplate {
     display: flex;
     align-items: center;
     justify-content: center;
-    max-width: calc(100% - 56px);
-    max-height: calc(100% - 44px);
     border: 1px dashed #666666;
   }
   body.bg-light #frame-wrap {
@@ -66,44 +65,21 @@ object SvgHtmlTemplate {
     justify-content: center;
   }
   #svg-stage > svg {
-    width: 100%;
-    height: 100%;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
     display: block;
   }
   #grid-overlay {
     position: absolute;
     inset: 0;
+    width: 100%;
+    height: 100%;
     pointer-events: none;
     display: none;
   }
   #grid-overlay.visible {
-    display: block;
-  }
-  #micro-wrap {
-    position: fixed;
-    right: 54px;
-    bottom: 8px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1px solid #333333;
-    border-radius: 3px;
-    background: rgba(20, 20, 20, 0.9);
-    padding: 3px;
-    pointer-events: none;
-  }
-  body.bg-light #micro-wrap {
-    background: rgba(220, 220, 220, 0.92);
-    border-color: #999999;
-  }
-  #micro-stage {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  #micro-stage > svg {
-    width: 100%;
-    height: 100%;
     display: block;
   }
 </style>
@@ -113,7 +89,6 @@ object SvgHtmlTemplate {
     <div id="svg-stage"></div>
     <svg id="grid-overlay" preserveAspectRatio="none"></svg>
   </div>
-  <div id="micro-wrap"><div id="micro-stage"></div></div>
   <script>
     function decodeUtf8Base64(b64) {
       var bin = atob(b64);
@@ -126,8 +101,8 @@ object SvgHtmlTemplate {
 
     function sizeFrame(vw, vh) {
       var wrap = document.getElementById('frame-wrap');
-      var maxW = Math.max(48, window.innerWidth - 56);
-      var maxH = Math.max(48, window.innerHeight - 44);
+      var maxW = Math.max(64, window.innerWidth - 36);
+      var maxH = Math.max(64, window.innerHeight - 32);
       var ratio = vw / vh;
       var w = maxW;
       var h = w / ratio;
@@ -160,31 +135,27 @@ object SvgHtmlTemplate {
 
     window.__lastState = null;
 
-    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, microSizePx) {
-      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, microSizePx];
+    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid) {
+      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid];
       document.body.className = 'bg-' + bgMode;
       sizeFrame(vw, vh);
-
-      var micro = document.getElementById('micro-stage');
-      var sz = microSizePx || 24;
-      micro.style.width = sz + 'px';
-      micro.style.height = sz + 'px';
 
       var svgText = decodeUtf8Base64(b64Svg);
       var parser = new DOMParser();
       var doc = parser.parseFromString(svgText, 'image/svg+xml');
       var parsedSvg = doc.documentElement;
       if (parsedSvg && parsedSvg.nodeName.toLowerCase() === 'svg') {
-        parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
         if (!parsedSvg.getAttribute('viewBox')) {
           parsedSvg.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
         }
+        // Elimina width/height fijos en el nodo clonado para que escale al 100% del marco.
+        parsedSvg.removeAttribute('width');
+        parsedSvg.removeAttribute('height');
+        parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
         var stage = document.getElementById('svg-stage');
         stage.innerHTML = '';
         stage.appendChild(document.importNode(parsedSvg, true));
-
-        micro.innerHTML = '';
-        micro.appendChild(document.importNode(parsedSvg, true));
       }
 
       var grid = document.getElementById('grid-overlay');

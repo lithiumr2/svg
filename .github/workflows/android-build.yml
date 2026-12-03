@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Assemble Debug APK
+    name: Assemble Debug APK (Kotlin + C++ NDK)
     runs-on: ubuntu-latest
 
     steps:
@@ -23,6 +23,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Install Android NDK and CMake
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null || true
+            "$SDKMANAGER" "ndk;27.0.12077973" "cmake;3.22.1"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4

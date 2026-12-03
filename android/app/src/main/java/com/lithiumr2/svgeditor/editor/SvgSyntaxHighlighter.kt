@@ -10,16 +10,19 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 
 object SvgSyntaxHighlighter {
-    private val ColorPunctuation = Color(0xFF666666)
-    private val ColorTagName = Color(0xFFFFFFFF)
-    private val ColorAttrName = Color(0xFFC4C4C4)
-    private val ColorAttrValue = Color(0xFF999999)
-    private val ColorComment = Color(0xFF555555)
+    // Paleta sintáctica sobria y desaturada sobre carcasa en escala de grises.
+    private val ColorPunctuation = Color(0xFF6E7681)
+    private val ColorTagName = Color(0xFF8AB4F8)     // Azul pizarra suave
+    private val ColorAttrName = Color(0xFFB0BEC5)    // Gris azulado
+    private val ColorAttrValue = Color(0xFFA3BE8C)   // Verde salvia
+    private val ColorNumber = Color(0xFFD8B48A)      // Arena suave para coordenadas/números
+    private val ColorComment = Color(0xFF666666)
     private val ColorText = Color(0xFFE0E0E0)
 
-    private val commentRegex = Regex("<!--([\\s\\S]*?)-->")
-    private val tagRegex = Regex("</?([A-Za-z_][\\w:.-]*)([^>]*?)/?>")
-    private val attrRegex = Regex("([A-Za-z_][\\w:.-]*)\\s*=\\s*(\"[^\"]*\"|'[^']*')")
+    private val commentRegex = Regex("""<!--([\s\S]*?)-->""")
+    private val tagRegex = Regex("""</?([A-Za-z_][\w:.-]*)([^>]*?)/?>""")
+    private val attrRegex = Regex("""([A-Za-z_][\w:.-]*)\s*=\s*("[^"]*"|'[^']*')""")
+    private val numberRegex = Regex("""(?<![A-Za-z_#])-?\d+(?:\.\d+)?""")
 
     fun highlight(source: String): AnnotatedString {
         val builder = AnnotatedString.Builder(source)
@@ -74,6 +77,18 @@ object SvgSyntaxHighlighter {
                             builder.addStyle(SpanStyle(color = ColorPunctuation), eqPos, eqPos + 1)
                         }
                         builder.addStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
+
+                        // Resalta coordenadas y medidas numéricas dentro de los atributos
+                        if (valEnd - valStart > 2) {
+                            val inner = source.substring(valStart + 1, valEnd - 1)
+                            numberRegex.findAll(inner).forEach { numMatch ->
+                                builder.addStyle(
+                                    SpanStyle(color = ColorNumber),
+                                    valStart + 1 + numMatch.range.first,
+                                    valStart + 1 + numMatch.range.last + 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -91,6 +106,8 @@ object SvgSyntaxHighlighter {
     }
 }
 
+// VisualTransformation conserva exactamente los índices 1:1 (OffsetMapping.Identity)
+// para no desfasar el cursor ni los menús contextuales de copiar/pegar.
 class SvgSyntaxVisualTransformation : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         return TransformedText(

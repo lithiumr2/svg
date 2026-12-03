@@ -102,6 +102,85 @@ object EditorIcons {
         }
     }
 
+    val Layers: ImageVector by lazy {
+        vector("Layers") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3f); lineTo(3f, 8f); lineTo(12f, 13f); lineTo(21f, 8f); close()
+                moveTo(3f, 12.5f); lineTo(12f, 17.5f); lineTo(21f, 12.5f)
+                moveTo(3f, 17f); lineTo(12f, 22f); lineTo(21f, 17f)
+            }
+        }
+    }
+
+    val FormatCode: ImageVector by lazy {
+        vector("FormatCode") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(4f, 6f); lineTo(20f, 6f)
+                moveTo(8f, 10f); lineTo(20f, 10f)
+                moveTo(8f, 14f); lineTo(16f, 14f)
+                moveTo(4f, 18f); lineTo(20f, 18f)
+            }
+        }
+    }
+
+    val Eye: ImageVector by lazy {
+        vector("Eye") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2f, 12f); curveTo(5f, 7f, 8.5f, 5.5f, 12f, 5.5f)
+                curveTo(15.5f, 5.5f, 19f, 7f, 22f, 12f)
+                curveTo(19f, 17f, 15.5f, 18.5f, 12f, 18.5f)
+                curveTo(8.5f, 18.5f, 5f, 17f, 2f, 12f); close()
+                moveTo(12f, 9.5f)
+                arcTo(2.5f, 2.5f, 0f, true, false, 12f, 14.5f)
+                arcTo(2.5f, 2.5f, 0f, true, false, 12f, 9.5f); close()
+            }
+        }
+    }
+
+    val EyeOff: ImageVector by lazy {
+        vector("EyeOff") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(3f, 3f); lineTo(21f, 21f)
+                moveTo(4f, 12f); curveTo(6.5f, 8.2f, 9.2f, 6.5f, 12f, 6.5f)
+                moveTo(20f, 12f); curveTo(17.5f, 15.8f, 14.8f, 17.5f, 12f, 17.5f)
+            }
+        }
+    }
+
+    val Duplicate: ImageVector by lazy {
+        vector("Duplicate") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8f, 8f); lineTo(20f, 8f); lineTo(20f, 20f); lineTo(8f, 20f); close()
+                moveTo(14f, 11.5f); lineTo(14f, 16.5f)
+                moveTo(11.5f, 14f); lineTo(16.5f, 14f)
+                moveTo(5f, 15f); lineTo(4f, 15f); lineTo(4f, 4f); lineTo(15f, 4f); lineTo(15f, 5f)
+            }
+        }
+    }
+
     private inline fun vector(
         name: String,
         block: ImageVector.Builder.() -> Unit

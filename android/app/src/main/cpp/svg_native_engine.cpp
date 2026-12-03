@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <sstream>
 #include <string>

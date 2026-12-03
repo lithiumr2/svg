@@ -445,6 +445,9 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
         if (!selfClosing) {
             stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx});
+        } else if (line > tagStartLine && toLowerAscii(tagName) != "svg") {
+            std::string label = "<" + tagName + (idAttr.empty() ? "" : "#" + idAttr) + " />";
+            folds.push_back(FoldRegion{tagStartLine, line, label, "tag"});
         }
     }
 

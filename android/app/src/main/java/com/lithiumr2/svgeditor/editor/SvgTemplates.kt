@@ -40,7 +40,9 @@ object SvgTemplates {
             subtitle = "Estándar UI (viewBox 0 0 32 32)",
             code = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <path id="shape" d="M6 16 H26" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+  <g id="capa">
+    <path id="shape" d="M6 16 H26" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
 </svg>
             """.trimIndent()
         ),

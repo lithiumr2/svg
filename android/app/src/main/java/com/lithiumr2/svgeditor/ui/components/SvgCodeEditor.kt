@@ -1,5 +1,6 @@
 package com.lithiumr2.svgeditor.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -35,7 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -182,13 +188,30 @@ fun SvgCodeEditor(
                         contentAlignment = Alignment.Center
                     ) {
                         if (entry.foldRegion != null) {
-                            Text(
-                                text = if (entry.isFolded) "›" else "⌄",
-                                color = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
-                                lineHeight = 20.sp
-                            )
+                            val chevronColor = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextSecondary
+                            Canvas(modifier = Modifier.size(10.dp)) {
+                                val path = Path()
+                                if (entry.isFolded) {
+                                    // Chevron hacia la derecha (›) estilo Godot 4
+                                    path.moveTo(size.width * 0.34f, size.height * 0.18f)
+                                    path.lineTo(size.width * 0.72f, size.height * 0.50f)
+                                    path.lineTo(size.width * 0.34f, size.height * 0.82f)
+                                } else {
+                                    // Chevron hacia abajo (⌄) estilo Godot 4
+                                    path.moveTo(size.width * 0.18f, size.height * 0.34f)
+                                    path.lineTo(size.width * 0.50f, size.height * 0.72f)
+                                    path.lineTo(size.width * 0.82f, size.height * 0.34f)
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = chevronColor,
+                                    style = Stroke(
+                                        width = 1.6.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round
+                                    )
+                                )
+                            }
                         }
                     }
                 }

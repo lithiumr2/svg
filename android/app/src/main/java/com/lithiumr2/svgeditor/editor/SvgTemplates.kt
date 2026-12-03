@@ -12,9 +12,13 @@ object SvgTemplates {
 
     val STARTER_TEMPLATE = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
-  <rect id="frame" x="3" y="3" width="26" height="26" rx="2" stroke="#e0e0e0" stroke-width="1.5" />
-  <circle id="core" cx="16" cy="16" r="7" stroke="#ffffff" stroke-width="1.5" />
-  <path id="crosshair" d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="#999999" stroke-width="1.5" stroke-linecap="round" />
+  <g id="marco">
+    <rect id="frame" x="3" y="3" width="26" height="26" rx="2" stroke="#e0e0e0" stroke-width="1.5" />
+  </g>
+  <g id="reticula">
+    <circle id="core" cx="16" cy="16" r="7" stroke="#ffffff" stroke-width="1.5" />
+    <path id="crosshair" d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="#999999" stroke-width="1.5" stroke-linecap="round" />
+  </g>
 </svg>
     """.trimIndent()
 

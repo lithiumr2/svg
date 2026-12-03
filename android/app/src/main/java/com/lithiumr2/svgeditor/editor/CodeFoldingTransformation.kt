@@ -19,7 +19,7 @@ data class LineFoldProjection(
 
 data class ReconciledEditResult(
     val fullText: String,
-    val expandedStartLines: Set<Int>
+    val nextFoldedLines: Set<Int>
 )
 
 object CodeFoldingEngine {
@@ -28,14 +28,12 @@ object CodeFoldingEngine {
         if (fold.endLine <= fold.startLine) return false
         if (fold.kind == "region") return true
         val lower = fold.label.lowercase()
-        return lower.startsWith("<g>") ||
-            lower.startsWith("<g#") ||
-            lower.startsWith("<defs>") ||
-            lower.startsWith("<defs#")
+        // Nunca plegar la etiqueta raíz <svg>; permitir cualquier bloque interno (<g>, <defs>, etc.).
+        return !lower.startsWith("<svg>") && !lower.startsWith("<svg#") && !lower.startsWith("<svg ")
     }
 
-    // Construye el modelo de líneas visibles ocultando bloques plegados (<g>, <defs>, #region)
-    // sin alterar el texto real ni inyectar marcadores sintéticos dentro del BasicTextField.
+    // Construye el modelo de líneas visibles ocultando las líneas internas de cada bloque plegado
+    // de forma independiente, sin acumular el archivo ni tocar el texto editable real.
     fun buildLineModel(
         source: String,
         folds: List<FoldRegion>,
@@ -119,8 +117,8 @@ object CodeFoldingEngine {
         )
     }
 
-    // Reconstruye el documento completo tras editar en vista plegada preservando
-    // las líneas ocultas intactas (o desplegando el bloque si su cabecera fue alterada).
+    // Reconcilia la edición en vista plegada y recalcula los números de línea plegados
+    // si se insertan o borran líneas encima de un bloque colapsado.
     fun reconcileEdit(
         projection: LineFoldProjection,
         nextVisibleText: String
@@ -134,13 +132,17 @@ object CodeFoldingEngine {
 
         if (nextLines.size == prevEntries.size) {
             val out = ArrayList<String>(prevEntries.size + 16)
+            val keptFolded = LinkedHashSet<Int>()
             for (i in prevEntries.indices) {
-                out.add(nextLines[i])
                 if (prevEntries[i].isFolded) {
+                    keptFolded.add(out.size + 1)
+                    out.add(nextLines[i])
                     out.addAll(prevEntries[i].hiddenLines)
+                } else {
+                    out.add(nextLines[i])
                 }
             }
-            return ReconciledEditResult(out.joinToString("\n"), emptySet())
+            return ReconciledEditResult(out.joinToString("\n"), keptFolded)
         }
 
         var prefix = 0
@@ -162,35 +164,43 @@ object CodeFoldingEngine {
         }
 
         val out = ArrayList<String>(nextLines.size + 16)
-        val expanded = LinkedHashSet<Int>()
+        val keptFolded = LinkedHashSet<Int>()
 
         for (i in 0 until prefix) {
-            out.add(nextLines[i])
-            if (prevEntries[i].isFolded) out.addAll(prevEntries[i].hiddenLines)
+            if (prevEntries[i].isFolded) {
+                keptFolded.add(out.size + 1)
+                out.add(nextLines[i])
+                out.addAll(prevEntries[i].hiddenLines)
+            } else {
+                out.add(nextLines[i])
+            }
         }
 
         for (j in prefix..nextSuffix) {
             out.add(nextLines[j])
         }
-        // Si la zona editada modificó el número de líneas sobre una cabecera plegada,
-        // conserva su contenido oculto y marca ese bloque como desplegado.
+        // Si la edición tocó la línea de cabecera plegada, despliega ese bloque conservando sus líneas.
         for (i in prefix..prevSuffix) {
             if (prevEntries[i].isFolded) {
                 out.addAll(prevEntries[i].hiddenLines)
-                expanded.add(prevEntries[i].lineNumber)
             }
         }
 
         var pIdx = prevSuffix + 1
         var nIdx = nextSuffix + 1
         while (pIdx < prevEntries.size && nIdx < nextLines.size) {
-            out.add(nextLines[nIdx])
-            if (prevEntries[pIdx].isFolded) out.addAll(prevEntries[pIdx].hiddenLines)
+            if (prevEntries[pIdx].isFolded) {
+                keptFolded.add(out.size + 1)
+                out.add(nextLines[nIdx])
+                out.addAll(prevEntries[pIdx].hiddenLines)
+            } else {
+                out.add(nextLines[nIdx])
+            }
             pIdx++
             nIdx++
         }
 
-        return ReconciledEditResult(out.joinToString("\n"), expanded)
+        return ReconciledEditResult(out.joinToString("\n"), keptFolded)
     }
 
     fun fullSelectionToVisible(

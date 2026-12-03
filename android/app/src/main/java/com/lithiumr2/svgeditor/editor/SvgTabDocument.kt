@@ -23,15 +23,17 @@ data class SvgTabDocument(
     fun canUndo(): Boolean = undoStack.isNotEmpty()
     fun canRedo(): Boolean = redoStack.isNotEmpty()
 
-    fun applyEdit(next: TextFieldValue): SvgTabDocument {
+    fun applyEdit(next: TextFieldValue, nextFoldedLines: Set<Int>? = null): SvgTabDocument {
+        val resolvedFolds = nextFoldedLines ?: foldedLines
         if (next.text == textFieldValue.text) {
-            return copy(textFieldValue = next)
+            return copy(textFieldValue = next, foldedLines = resolvedFolds)
         }
         val nextUndo = (undoStack + textFieldValue).takeLast(60)
         return copy(
             textFieldValue = next,
             undoStack = nextUndo,
-            redoStack = emptyList()
+            redoStack = emptyList(),
+            foldedLines = resolvedFolds
         )
     }
 

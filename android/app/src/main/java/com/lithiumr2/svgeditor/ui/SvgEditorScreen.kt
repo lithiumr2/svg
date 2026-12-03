@@ -339,14 +339,11 @@ fun SvgEditorScreen(
                         value = activeTab.textFieldValue,
                         folds = folds,
                         foldedLines = activeTab.foldedLines,
-                        onValueChange = { next ->
-                            latestOnUpdateTab(latestActiveTab.applyEdit(next))
+                        onValueChange = { next, nextFolded ->
+                            latestOnUpdateTab(latestActiveTab.applyEdit(next, nextFolded))
                         },
                         onToggleFold = { startLine ->
                             latestOnUpdateTab(latestActiveTab.toggleFold(startLine))
-                        },
-                        onExpandFolds = { expanded ->
-                            latestOnUpdateTab(latestActiveTab.expandFolds(expanded))
                         },
                         scrollToLineRequest = scrollToLineRequest,
                         focusRequester = editorFocusRequester,

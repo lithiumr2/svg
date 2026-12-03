@@ -60,9 +60,8 @@ fun SvgCodeEditor(
     value: TextFieldValue,
     folds: List<FoldRegion>,
     foldedLines: Set<Int>,
-    onValueChange: (TextFieldValue) -> Unit,
+    onValueChange: (TextFieldValue, Set<Int>?) -> Unit,
     onToggleFold: (Int) -> Unit,
-    onExpandFolds: (Set<Int>) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
@@ -73,15 +72,14 @@ fun SvgCodeEditor(
 
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
-    val latestOnExpandFolds by rememberUpdatedState(onExpandFolds)
 
-    // El VisualTransformation únicamente aplica color sintáctico con OffsetMapping.Identity.
     val syntaxVisualTransformation = remember { SvgSyntaxHighlightVisualTransformation() }
 
-    // El plegado se aplica ocultando líneas enteras en el modelo visible del editor.
     val projection = remember(value.text, folds, foldedLines) {
         CodeFoldingEngine.buildLineModel(value.text, folds, foldedLines)
     }
+    val latestProjection by rememberUpdatedState(projection)
+    val latestFolds by rememberUpdatedState(folds)
 
     val visibleFieldValue = remember(value, projection) {
         if (!projection.hasActiveFolds) {
@@ -108,6 +106,7 @@ fun SvgCodeEditor(
 
     val density = LocalDensity.current
     val lineHeightPx = with(density) { 20.sp.toPx() }
+    val lineHeightDp = with(density) { 20.sp.toDp() }
 
     LaunchedEffect(scrollToLineRequest) {
         val req = scrollToLineRequest ?: return@LaunchedEffect
@@ -132,7 +131,7 @@ fun SvgCodeEditor(
         }
         val caret = (ac.replaceStart + item.insertText.length - item.cursorBackOffset)
             .coerceIn(0, updated.length)
-        latestOnValueChange(TextFieldValue(text = updated, selection = TextRange(caret)))
+        latestOnValueChange(TextFieldValue(text = updated, selection = TextRange(caret)), null)
     }
 
     Row(
@@ -140,51 +139,58 @@ fun SvgCodeEditor(
             .fillMaxSize()
             .background(GrayPalette.BgSurface)
     ) {
-        // Margen izquierdo con numeración real e indicadores de plegado (<g>, <defs>, #region)
+        // Margen izquierdo con numeración sincronizada a 20.sp y pestañas de plegado estilo Godot 4 (▾ / ▸)
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = 52.dp)
+                .widthIn(min = 56.dp)
                 .background(GrayPalette.BgRoot)
                 .verticalScroll(verticalScroll)
-                .padding(vertical = 10.dp, horizontal = 6.dp),
+                .padding(vertical = 10.dp, horizontal = 4.dp),
             horizontalAlignment = Alignment.End
         ) {
             projection.visibleLines.forEach { entry ->
                 val isActive = entry.lineNumber == activeLine
                 Row(
                     modifier = Modifier
-                        .height(20.dp)
-                        .then(
-                            if (entry.foldRegion != null) {
-                                Modifier.clickable { onToggleFold(entry.lineNumber) }
-                            } else {
-                                Modifier
-                            }
-                        ),
+                        .height(lineHeightDp)
+                        .background(if (isActive) GrayPalette.BgElevated else GrayPalette.BgRoot)
+                        .padding(start = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End
                 ) {
                     Text(
                         text = entry.lineNumber.toString(),
-                        color = if (isActive) GrayPalette.TextPrimary else GrayPalette.TextMuted,
+                        color = if (isActive) GrayPalette.TextBright else GrayPalette.TextMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         lineHeight = 20.sp,
                         textAlign = TextAlign.End
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = when {
-                            entry.foldRegion == null -> " "
-                            entry.isFolded -> "▸"
-                            else -> "▾"
-                        },
-                        color = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 20.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .width(20.dp)
+                            .height(lineHeightDp)
+                            .then(
+                                if (entry.foldRegion != null) {
+                                    Modifier.clickable { onToggleFold(entry.lineNumber) }
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (entry.foldRegion != null) {
+                            Text(
+                                text = if (entry.isFolded) "›" else "⌄",
+                                color = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                lineHeight = 20.sp
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -203,6 +209,7 @@ fun SvgCodeEditor(
         ) {
             val containerWidthPx = with(density) { maxWidth.toPx() }
             val containerHeightPx = with(density) { maxHeight.toPx() }
+            val padPx = with(density) { 10.dp.toPx() }
 
             Box(
                 modifier = Modifier
@@ -214,25 +221,19 @@ fun SvgCodeEditor(
                 BasicTextField(
                     value = visibleFieldValue,
                     onValueChange = { nextVisible ->
-                        if (!projection.hasActiveFolds) {
-                            latestOnValueChange(nextVisible)
+                        val activeProjection = latestProjection
+                        if (!activeProjection.hasActiveFolds) {
+                            latestOnValueChange(nextVisible, null)
                         } else {
                             val reconciled = CodeFoldingEngine.reconcileEdit(
-                                projection,
+                                activeProjection,
                                 nextVisible.text
                             )
-                            val nextFullProj = if (reconciled.expandedStartLines.isEmpty()) {
-                                projection
-                            } else {
-                                CodeFoldingEngine.buildLineModel(
-                                    reconciled.fullText,
-                                    folds,
-                                    foldedLines - reconciled.expandedStartLines
-                                )
-                            }
-                            if (reconciled.expandedStartLines.isNotEmpty()) {
-                                latestOnExpandFolds(reconciled.expandedStartLines)
-                            }
+                            val nextFullProj = CodeFoldingEngine.buildLineModel(
+                                reconciled.fullText,
+                                latestFolds,
+                                reconciled.nextFoldedLines
+                            )
                             val mappedSel = CodeFoldingEngine.visibleSelectionToFull(
                                 reconciled.fullText,
                                 nextVisible.selection,
@@ -242,7 +243,8 @@ fun SvgCodeEditor(
                                 TextFieldValue(
                                     text = reconciled.fullText,
                                     selection = mappedSel
-                                )
+                                ),
+                                reconciled.nextFoldedLines
                             )
                         }
                     },
@@ -261,12 +263,39 @@ fun SvgCodeEditor(
                 )
             }
 
-            if (autocomplete != null && textLayoutResult != null) {
-                val layout = textLayoutResult!!
+            // Insignia clicable [···] al final de cada línea plegada (estilo Godot 4) para expandirla al tocar.
+            val layout = textLayoutResult
+            if (layout != null && projection.hasActiveFolds) {
+                projection.visibleLines.forEachIndexed { visIdx, entry ->
+                    if (entry.isFolded && visIdx < layout.lineCount) {
+                        val badgeX = layout.getLineRight(visIdx) + padPx + 6f - horizontalScroll.value
+                        val badgeY = layout.getLineTop(visIdx) + padPx + 2f - verticalScroll.value
+                        if (badgeY > -lineHeightPx && badgeY < containerHeightPx) {
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(badgeX.roundToInt(), badgeY.roundToInt()) }
+                                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                                    .clickable { onToggleFold(entry.lineNumber) }
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "···",
+                                    color = GrayPalette.TextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (autocomplete != null && layout != null) {
                 val visiblePos = visibleFieldValue.selection.start
                     .coerceIn(0, visibleFieldValue.text.length)
                 val cursorRect = layout.getCursorRect(visiblePos)
-                val padPx = with(density) { 10.dp.toPx() }
                 val popupW = with(density) { 210.dp.toPx() }
                 val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }
 

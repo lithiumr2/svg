@@ -330,8 +330,8 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 stack.pop_back();
                 nodes[open.nodeIndex].endLine = line;
                 std::string lowerTag = toLowerAscii(nodes[open.nodeIndex].tag);
-                // Solo permite plegar contenedores internos (<g>, <defs>); nunca la raíz <svg>.
-                if (line > open.line && (lowerTag == "g" || lowerTag == "defs")) {
+                // Permite plegar cualquier bloque interno multilínea (<g>, <defs>, etc.), excluyendo la raíz <svg>.
+                if (line > open.line && lowerTag != "svg") {
                     const SvgNode& closedNode = nodes[open.nodeIndex];
                     std::string label = "<" + closedNode.tag + (closedNode.id.empty() ? "" : "#" + closedNode.id) + ">";
                     folds.push_back(FoldRegion{open.line, line, label, "tag"});

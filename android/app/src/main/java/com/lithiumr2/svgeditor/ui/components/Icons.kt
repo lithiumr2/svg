@@ -1,7 +1,6 @@
 package com.lithiumr2.svgeditor.ui.components
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -88,8 +87,7 @@ object EditorIcons {
         vector("ContrastBg") {
             path(
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.5f,
-                fillType = PathFillType.EvenOdd
+                strokeLineWidth = 1.5f
             ) {
                 moveTo(12f, 3f)
                 arcTo(9f, 9f, 0f, true, false, 12f, 21f)

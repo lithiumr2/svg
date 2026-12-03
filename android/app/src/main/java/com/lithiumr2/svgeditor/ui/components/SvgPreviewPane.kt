@@ -119,7 +119,7 @@ fun SvgPreviewPane(
         // Top-right: viewBox reference grid toggle
         CornerControlChip(
             modifier = Modifier
-                .align(Alignment.TopRight)
+                .align(Alignment.TopEnd)
                 .padding(8.dp),
             active = showGrid,
             onClick = onToggleGrid

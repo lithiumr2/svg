@@ -5,7 +5,12 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 
+// Resaltado sintáctico desaturado que conserva exactamente la longitud e índices del texto
+// (OffsetMapping.Identity), evitando cualquier IllegalStateException en Jetpack Compose.
 object SvgSyntaxHighlighter {
     private val ColorPunctuation = Color(0xFF707880)
     private val ColorTagName = Color(0xFF8AB4F8)     // Azul pizarra suave
@@ -22,8 +27,20 @@ object SvgSyntaxHighlighter {
     private val numberRegex = Regex("""(?<![A-Za-z_#])-?\d+(?:\.\d+)?""")
 
     fun highlight(source: String): AnnotatedString {
+        if (source.isEmpty()) return AnnotatedString("")
+
+        val len = source.length
         val builder = AnnotatedString.Builder(source)
-        builder.addStyle(SpanStyle(color = ColorText), 0, source.length)
+
+        fun safeStyle(style: SpanStyle, start: Int, end: Int) {
+            val s = start.coerceIn(0, len)
+            val e = end.coerceIn(0, len)
+            if (s < e) {
+                builder.addStyle(style, s, e)
+            }
+        }
+
+        safeStyle(SpanStyle(color = ColorText), 0, len)
 
         tagRegex.findAll(source).forEach { tagMatch ->
             val tagStart = tagMatch.range.first
@@ -31,22 +48,14 @@ object SvgSyntaxHighlighter {
             val rawTag = tagMatch.value
 
             val openLen = if (rawTag.startsWith("</")) 2 else 1
-            builder.addStyle(
-                SpanStyle(color = ColorPunctuation),
-                tagStart,
-                (tagStart + openLen).coerceAtMost(tagEnd)
-            )
+            safeStyle(SpanStyle(color = ColorPunctuation), tagStart, tagStart + openLen)
 
             val closeLen = if (rawTag.endsWith("/>")) 2 else 1
-            builder.addStyle(
-                SpanStyle(color = ColorPunctuation),
-                (tagEnd - closeLen).coerceAtLeast(tagStart),
-                tagEnd
-            )
+            safeStyle(SpanStyle(color = ColorPunctuation), tagEnd - closeLen, tagEnd)
 
             val nameGroup = tagMatch.groups[1]
             if (nameGroup != null) {
-                builder.addStyle(
+                safeStyle(
                     SpanStyle(color = ColorTagName, fontWeight = FontWeight.SemiBold),
                     nameGroup.range.first,
                     nameGroup.range.last + 1
@@ -60,7 +69,7 @@ object SvgSyntaxHighlighter {
                     val nameG = attrMatch.groups[1]
                     val valG = attrMatch.groups[2]
                     if (nameG != null) {
-                        builder.addStyle(
+                        safeStyle(
                             SpanStyle(color = ColorAttrName),
                             baseOffset + nameG.range.first,
                             baseOffset + nameG.range.last + 1
@@ -71,14 +80,14 @@ object SvgSyntaxHighlighter {
                         val valEnd = baseOffset + valG.range.last + 1
                         val eqPos = source.indexOf('=', baseOffset + (nameG?.range?.last ?: 0))
                         if (eqPos in tagStart until valStart) {
-                            builder.addStyle(SpanStyle(color = ColorPunctuation), eqPos, eqPos + 1)
+                            safeStyle(SpanStyle(color = ColorPunctuation), eqPos, eqPos + 1)
                         }
-                        builder.addStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
+                        safeStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
 
-                        if (valEnd - valStart > 2) {
+                        if (valEnd - valStart > 2 && valStart + 1 < valEnd - 1) {
                             val inner = source.substring(valStart + 1, valEnd - 1)
                             numberRegex.findAll(inner).forEach { numMatch ->
-                                builder.addStyle(
+                                safeStyle(
                                     SpanStyle(color = ColorNumber),
                                     valStart + 1 + numMatch.range.first,
                                     valStart + 1 + numMatch.range.last + 1
@@ -93,7 +102,7 @@ object SvgSyntaxHighlighter {
         commentRegex.findAll(source).forEach { commentMatch ->
             val body = commentMatch.groups[1]?.value?.trim()?.lowercase().orEmpty()
             val isRegion = body.startsWith("#region") || body.startsWith("#endregion")
-            builder.addStyle(
+            safeStyle(
                 SpanStyle(
                     color = if (isRegion) ColorRegion else ColorComment,
                     fontStyle = if (isRegion) FontStyle.Normal else FontStyle.Italic,
@@ -105,5 +114,12 @@ object SvgSyntaxHighlighter {
         }
 
         return builder.toAnnotatedString()
+    }
+}
+
+class SvgSyntaxHighlightVisualTransformation : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        // Contrato estricto 1:1: mismo texto base y OffsetMapping.Identity.
+        return TransformedText(SvgSyntaxHighlighter.highlight(text.text), OffsetMapping.Identity)
     }
 }

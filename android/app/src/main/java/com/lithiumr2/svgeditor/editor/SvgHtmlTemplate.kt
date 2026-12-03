@@ -14,7 +14,8 @@ enum class CanvasBackground(val id: String, val label: String) {
 
 object SvgHtmlTemplate {
 
-    // Plantilla HTML5 única residente en memoria para evitar parpadeos y lecturas de disco.
+    // Plantilla HTML5 única residente en memoria: garantiza namespace SVG,
+    // ajuste automático al contenedor mediante ResizeObserver y escalado 100%.
     fun buildShellHtml(): String = """
 <!doctype html>
 <html>
@@ -53,6 +54,7 @@ object SvgHtmlTemplate {
     align-items: center;
     justify-content: center;
     border: 1px dashed #666666;
+    flex-shrink: 0;
   }
   body.bg-light #frame-wrap {
     border-color: #777777;
@@ -63,6 +65,11 @@ object SvgHtmlTemplate {
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  svg {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
   #svg-stage > svg {
     width: 100% !important;
@@ -96,14 +103,19 @@ object SvgHtmlTemplate {
       for (var i = 0; i < bin.length; i++) {
         bytes[i] = bin.charCodeAt(i);
       }
-      return new TextDecoder('utf-8').decode(bytes);
+      if (typeof TextDecoder !== 'undefined') {
+        return new TextDecoder('utf-8').decode(bytes);
+      }
+      return decodeURIComponent(escape(bin));
     }
 
     function sizeFrame(vw, vh) {
       var wrap = document.getElementById('frame-wrap');
-      var maxW = Math.max(64, window.innerWidth - 36);
-      var maxH = Math.max(64, window.innerHeight - 32);
-      var ratio = vw / vh;
+      var rootW = document.documentElement.clientWidth || window.innerWidth || 240;
+      var rootH = document.documentElement.clientHeight || window.innerHeight || 240;
+      var maxW = Math.max(64, rootW - 28);
+      var maxH = Math.max(64, rootH - 20);
+      var ratio = (vw > 0 && vh > 0) ? (vw / vh) : 1;
       var w = maxW;
       var h = w / ratio;
       if (h > maxH) {
@@ -140,22 +152,29 @@ object SvgHtmlTemplate {
       document.body.className = 'bg-' + bgMode;
       sizeFrame(vw, vh);
 
-      var svgText = decodeUtf8Base64(b64Svg);
-      var parser = new DOMParser();
-      var doc = parser.parseFromString(svgText, 'image/svg+xml');
-      var parsedSvg = doc.documentElement;
-      if (parsedSvg && parsedSvg.nodeName.toLowerCase() === 'svg') {
-        if (!parsedSvg.getAttribute('viewBox')) {
-          parsedSvg.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
+      try {
+        var svgText = decodeUtf8Base64(b64Svg);
+        // Asegura namespace SVG si el usuario omitió xmlns="http://www.w3.org/2000/svg"
+        if (!/xmlns\s*=/.test(svgText)) {
+          svgText = svgText.replace(/<svg(\s|>)/i, '<svg xmlns="http://www.w3.org/2000/svg"$1');
         }
-        // Elimina width/height fijos en el nodo clonado para que escale al 100% del marco.
-        parsedSvg.removeAttribute('width');
-        parsedSvg.removeAttribute('height');
-        parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+        var parser = new DOMParser();
+        var doc = parser.parseFromString(svgText, 'image/svg+xml');
+        var parsedSvg = doc.documentElement;
+        if (parsedSvg && parsedSvg.nodeName.toLowerCase() === 'svg') {
+          if (!parsedSvg.getAttribute('viewBox')) {
+            parsedSvg.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
+          }
+          parsedSvg.removeAttribute('width');
+          parsedSvg.removeAttribute('height');
+          parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
 
-        var stage = document.getElementById('svg-stage');
-        stage.innerHTML = '';
-        stage.appendChild(document.importNode(parsedSvg, true));
+          var stage = document.getElementById('svg-stage');
+          stage.innerHTML = '';
+          stage.appendChild(document.importNode(parsedSvg, true));
+        }
+      } catch (e) {
+        // Conserva el último render válido ante SVG incompleto
       }
 
       var grid = document.getElementById('grid-overlay');
@@ -167,12 +186,17 @@ object SvgHtmlTemplate {
       }
     };
 
-    window.addEventListener('resize', function() {
+    function refreshLayout() {
       if (window.__lastState) {
         var s = window.__lastState;
         sizeFrame(s[3], s[4]);
       }
-    });
+    }
+
+    window.addEventListener('resize', refreshLayout);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(refreshLayout).observe(document.documentElement);
+    }
   </script>
 </body>
 </html>

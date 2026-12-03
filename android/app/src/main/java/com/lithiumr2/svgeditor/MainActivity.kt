@@ -197,7 +197,8 @@ class MainActivity : ComponentActivity() {
                     onApplyTemplate = { preset ->
                         val cur = activeTab
                         updateTab(
-                            cur.applyEdit(TextFieldValue(preset.code, TextRange(0)))
+                            cur.copy(foldedLines = emptySet())
+                                .applyEdit(TextFieldValue(preset.code, TextRange(0)))
                         )
                     },
                     onOpenSingleFile = {
@@ -216,38 +217,6 @@ class MainActivity : ComponentActivity() {
                     onFlushAutosave = ::flushDirtyTabs,
                     onCopyWholeSvg = {
                         clipboard.setPrimaryClip(ClipData.newPlainText("SVG Code", activeTab.textFieldValue.text))
-                    },
-                    onCutSelection = {
-                        val tfv = activeTab.textFieldValue
-                        val s = tfv.selection.min.coerceIn(0, tfv.text.length)
-                        val e = tfv.selection.max.coerceIn(0, tfv.text.length)
-                        if (e > s) {
-                            clipboard.setPrimaryClip(ClipData.newPlainText("SVG Cut", tfv.text.substring(s, e)))
-                            val next = tfv.text.removeRange(s, e)
-                            updateTab(activeTab.applyEdit(TextFieldValue(next, TextRange(s))))
-                        }
-                    },
-                    onCopySelection = {
-                        val tfv = activeTab.textFieldValue
-                        val s = tfv.selection.min.coerceIn(0, tfv.text.length)
-                        val e = tfv.selection.max.coerceIn(0, tfv.text.length)
-                        val selected = if (e > s) tfv.text.substring(s, e) else tfv.text
-                        clipboard.setPrimaryClip(ClipData.newPlainText("SVG Copy", selected))
-                    },
-                    onPasteAtCursor = {
-                        val clip = clipboard.primaryClip
-                        val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-                        if (!pasted.isNullOrEmpty()) {
-                            val tfv = activeTab.textFieldValue
-                            val s = tfv.selection.min.coerceIn(0, tfv.text.length)
-                            val e = tfv.selection.max.coerceIn(0, tfv.text.length)
-                            val next = buildString {
-                                append(tfv.text.substring(0, s))
-                                append(pasted)
-                                append(tfv.text.substring(e))
-                            }
-                            updateTab(activeTab.applyEdit(TextFieldValue(next, TextRange(s + pasted.length))))
-                        }
                     }
                 )
             }

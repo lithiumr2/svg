@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,6 +28,7 @@ data class SvgShortcut(
     val cursorOffsetFromEnd: Int = 0
 )
 
+// Barra táctil inferior depurada: únicamente Tab y símbolos/fragmentos SVG esenciales.
 val DEFAULT_SVG_SHORTCUTS = listOf(
     SvgShortcut("Tab", "  "),
     SvgShortcut("<", "<"),
@@ -37,30 +36,16 @@ val DEFAULT_SVG_SHORTCUTS = listOf(
     SvgShortcut("/", "/"),
     SvgShortcut("=", "="),
     SvgShortcut("\"", "\""),
-    SvgShortcut("'", "'"),
-    SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 22),
-    SvgShortcut("<svg viewBox=\"0 0 32 32\">", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\n  \n</svg>", 7),
+    SvgShortcut("#", "#"),
+    SvgShortcut("<g>", "<g>\n  \n</g>", 5),
     SvgShortcut("<rect />", "<rect x=\"\" y=\"\" width=\"\" height=\"\" />", 26),
     SvgShortcut("<circle />", "<circle cx=\"\" cy=\"\" r=\"\" />", 18),
     SvgShortcut("<path d=\"\" />", "<path d=\"\" />", 4),
-    SvgShortcut("<g>", "<g>\n  \n</g>", 5),
-    SvgShortcut("fill=\"\"", "fill=\"\"", 1),
-    SvgShortcut("stroke=\"\"", "stroke=\"\"", 1),
-    SvgShortcut("x=\"\"", "x=\"\"", 1),
-    SvgShortcut("y=\"\"", "y=\"\"", 1),
-    SvgShortcut("width=\"\"", "width=\"\"", 1),
-    SvgShortcut("height=\"\"", "height=\"\"", 1)
+    SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 22)
 )
 
 @Composable
 fun ShortcutKeyboardBar(
-    canUndo: Boolean,
-    canRedo: Boolean,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onCut: () -> Unit,
-    onCopySelection: () -> Unit,
-    onPaste: () -> Unit,
     onInsert: (SvgShortcut) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -74,73 +59,24 @@ fun ShortcutKeyboardBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        item {
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                    .clickable(enabled = canUndo, onClick = onUndo)
-                    .padding(horizontal = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = EditorIcons.Undo,
-                    contentDescription = "Deshacer",
-                    tint = if (canUndo) GrayPalette.TextPrimary else GrayPalette.TextMuted,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-        item {
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                    .clickable(enabled = canRedo, onClick = onRedo)
-                    .padding(horizontal = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = EditorIcons.Redo,
-                    contentDescription = "Rehacer",
-                    tint = if (canRedo) GrayPalette.TextPrimary else GrayPalette.TextMuted,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
-
-        item { ShortcutActionChip("Cortar", onCut) }
-        item { ShortcutActionChip("Copiar", onCopySelection) }
-        item { ShortcutActionChip("Pegar", onPaste) }
-
         items(DEFAULT_SVG_SHORTCUTS) { shortcut ->
-            ShortcutActionChip(shortcut.label) { onInsert(shortcut) }
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                    .clickable { onInsert(shortcut) }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = shortcut.label,
+                    color = GrayPalette.TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    maxLines = 1
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun ShortcutActionChip(
-    label: String,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .height(32.dp)
-            .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-            .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = GrayPalette.TextPrimary,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            maxLines = 1
-        )
     }
 }

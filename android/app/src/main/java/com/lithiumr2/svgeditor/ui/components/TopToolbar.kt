@@ -18,28 +18,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
+// Barra superior única de 44 dp: menú lateral + nombre de archivo a la izquierda;
+// Deshacer, Rehacer, Herramientas/Capas y Guardar a la derecha.
 @Composable
 fun TopToolbar(
     fileName: String,
     isDirty: Boolean,
-    viewBoxLabel: String,
+    canUndo: Boolean,
+    canRedo: Boolean,
     onToggleDrawer: () -> Unit,
-    onNew: () -> Unit,
-    onOpen: () -> Unit,
-    onSave: () -> Unit,
-    onCopy: () -> Unit
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onOpenToolsAndLayers: () -> Unit,
+    onSave: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(44.dp)
             .background(GrayPalette.BgRoot)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -51,7 +53,7 @@ fun TopToolbar(
         ) {
             ToolbarIconButton(
                 icon = EditorIcons.MenuFolder,
-                contentDesc = "Explorador de carpeta",
+                contentDesc = "Menú de proyecto",
                 onClick = onToggleDrawer
             )
             Spacer(modifier = Modifier.width(4.dp))
@@ -64,25 +66,34 @@ fun TopToolbar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = viewBoxLabel,
-                color = GrayPalette.TextMuted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            ToolbarIconButton(icon = EditorIcons.NewFile, contentDesc = "Nuevo SVG", onClick = onNew)
-            ToolbarIconButton(icon = EditorIcons.OpenFile, contentDesc = "Abrir .svg", onClick = onOpen)
-            ToolbarIconButton(icon = EditorIcons.SaveFile, contentDesc = "Guardar .svg", onClick = onSave)
-            ToolbarIconButton(icon = EditorIcons.CopyCode, contentDesc = "Copiar código", onClick = onCopy)
+            ToolbarIconButton(
+                icon = EditorIcons.Undo,
+                contentDesc = "Deshacer",
+                enabled = canUndo,
+                onClick = onUndo
+            )
+            ToolbarIconButton(
+                icon = EditorIcons.Redo,
+                contentDesc = "Rehacer",
+                enabled = canRedo,
+                onClick = onRedo
+            )
+            ToolbarIconButton(
+                icon = EditorIcons.Layers,
+                contentDesc = "Herramientas y capas",
+                onClick = onOpenToolsAndLayers
+            )
+            ToolbarIconButton(
+                icon = EditorIcons.SaveFile,
+                contentDesc = "Guardar .svg",
+                onClick = onSave
+            )
         }
     }
     HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
@@ -92,18 +103,19 @@ fun TopToolbar(
 private fun ToolbarIconButton(
     icon: ImageVector,
     contentDesc: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clickable(onClick = onClick),
+            .size(36.dp)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDesc,
-            tint = GrayPalette.TextSecondary,
+            tint = if (enabled) GrayPalette.TextSecondary else GrayPalette.TextMuted,
             modifier = Modifier.size(17.dp)
         )
     }

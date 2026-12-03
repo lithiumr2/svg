@@ -49,9 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.editor.AutocompleteItem
 import com.lithiumr2.svgeditor.editor.CodeFoldingEngine
-import com.lithiumr2.svgeditor.editor.CodeFoldingVisualTransformation
 import com.lithiumr2.svgeditor.editor.FoldRegion
 import com.lithiumr2.svgeditor.editor.SvgAutocomplete
+import com.lithiumr2.svgeditor.editor.SvgSyntaxHighlightVisualTransformation
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 import kotlin.math.roundToInt
 
@@ -62,6 +62,7 @@ fun SvgCodeEditor(
     foldedLines: Set<Int>,
     onValueChange: (TextFieldValue) -> Unit,
     onToggleFold: (Int) -> Unit,
+    onExpandFolds: (Set<Int>) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
@@ -72,12 +73,29 @@ fun SvgCodeEditor(
 
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnExpandFolds by rememberUpdatedState(onExpandFolds)
 
+    // El VisualTransformation únicamente aplica color sintáctico con OffsetMapping.Identity.
+    val syntaxVisualTransformation = remember { SvgSyntaxHighlightVisualTransformation() }
+
+    // El plegado se aplica ocultando líneas enteras en el modelo visible del editor.
     val projection = remember(value.text, folds, foldedLines) {
-        CodeFoldingEngine.buildProjection(value.text, folds, foldedLines)
+        CodeFoldingEngine.buildLineModel(value.text, folds, foldedLines)
     }
-    val visualTransformation = remember(folds, foldedLines) {
-        CodeFoldingVisualTransformation(folds, foldedLines)
+
+    val visibleFieldValue = remember(value, projection) {
+        if (!projection.hasActiveFolds) {
+            value
+        } else {
+            TextFieldValue(
+                text = projection.visibleText,
+                selection = CodeFoldingEngine.fullSelectionToVisible(
+                    value.text,
+                    value.selection,
+                    projection
+                )
+            )
+        }
     }
 
     val autocomplete = remember(value.text, value.selection) {
@@ -120,13 +138,13 @@ fun SvgCodeEditor(
     Row(
         modifier = modifier
             .fillMaxSize()
-            .background(GrayPalette.BgSurface) // #141414
+            .background(GrayPalette.BgSurface)
     ) {
-        // Margen izquierdo con numeración y controles de plegado estilo Godot 4
+        // Margen izquierdo con numeración real e indicadores de plegado (<g>, <defs>, #region)
         Column(
             modifier = Modifier
                 .fillMaxHeight()
-                .widthIn(min = 50.dp)
+                .widthIn(min = 52.dp)
                 .background(GrayPalette.BgRoot)
                 .verticalScroll(verticalScroll)
                 .padding(vertical = 10.dp, horizontal = 6.dp),
@@ -178,7 +196,6 @@ fun SvgCodeEditor(
                 .background(GrayPalette.BorderSubtle)
         )
 
-        // Área de edición + menú flotante de autocompletado contextual
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -195,8 +212,40 @@ fun SvgCodeEditor(
                     .padding(10.dp)
             ) {
                 BasicTextField(
-                    value = value,
-                    onValueChange = { next -> latestOnValueChange(next) },
+                    value = visibleFieldValue,
+                    onValueChange = { nextVisible ->
+                        if (!projection.hasActiveFolds) {
+                            latestOnValueChange(nextVisible)
+                        } else {
+                            val reconciled = CodeFoldingEngine.reconcileEdit(
+                                projection,
+                                nextVisible.text
+                            )
+                            val nextFullProj = if (reconciled.expandedStartLines.isEmpty()) {
+                                projection
+                            } else {
+                                CodeFoldingEngine.buildLineModel(
+                                    reconciled.fullText,
+                                    folds,
+                                    foldedLines - reconciled.expandedStartLines
+                                )
+                            }
+                            if (reconciled.expandedStartLines.isNotEmpty()) {
+                                latestOnExpandFolds(reconciled.expandedStartLines)
+                            }
+                            val mappedSel = CodeFoldingEngine.visibleSelectionToFull(
+                                reconciled.fullText,
+                                nextVisible.selection,
+                                nextFullProj
+                            )
+                            latestOnValueChange(
+                                TextFieldValue(
+                                    text = reconciled.fullText,
+                                    selection = mappedSel
+                                )
+                            )
+                        }
+                    },
                     modifier = Modifier
                         .widthIn(min = 340.dp)
                         .focusRequester(focusRequester),
@@ -207,17 +256,16 @@ fun SvgCodeEditor(
                         lineHeight = 20.sp
                     ),
                     cursorBrush = SolidColor(GrayPalette.TextBright),
-                    visualTransformation = visualTransformation,
+                    visualTransformation = syntaxVisualTransformation,
                     onTextLayout = { textLayoutResult = it }
                 )
             }
 
             if (autocomplete != null && textLayoutResult != null) {
                 val layout = textLayoutResult!!
-                val mappedPos = projection.transformedText.offsetMapping
-                    .originalToTransformed(value.selection.start.coerceIn(0, value.text.length))
-                    .coerceIn(0, projection.transformedText.text.length)
-                val cursorRect = layout.getCursorRect(mappedPos)
+                val visiblePos = visibleFieldValue.selection.start
+                    .coerceIn(0, visibleFieldValue.text.length)
+                val cursorRect = layout.getCursorRect(visiblePos)
                 val padPx = with(density) { 10.dp.toPx() }
                 val popupW = with(density) { 210.dp.toPx() }
                 val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }

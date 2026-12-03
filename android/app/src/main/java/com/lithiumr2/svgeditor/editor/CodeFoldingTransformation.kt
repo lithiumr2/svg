@@ -1,162 +1,262 @@
 package com.lithiumr2.svgeditor.editor
 
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.TextRange
 
 data class VisibleLineEntry(
     val lineNumber: Int,
+    val rawText: String,
     val foldRegion: FoldRegion?,
-    val isFolded: Boolean
+    val isFolded: Boolean,
+    val hiddenLineCount: Int = 0,
+    val hiddenLines: List<String> = emptyList()
 )
 
-data class FoldedProjection(
+data class LineFoldProjection(
     val visibleLines: List<VisibleLineEntry>,
-    val transformedText: TransformedText
+    val visibleText: String,
+    val hasActiveFolds: Boolean
+)
+
+data class ReconciledEditResult(
+    val fullText: String,
+    val expandedStartLines: Set<Int>
 )
 
 object CodeFoldingEngine {
 
-    // Calcula las líneas visibles y construye una proyección VisualTransformation con
-    // OffsetMapping estrictamente monótono para no alterar el texto real del archivo.
-    fun buildProjection(
+    private fun isFoldAllowed(fold: FoldRegion): Boolean {
+        if (fold.endLine <= fold.startLine) return false
+        if (fold.kind == "region") return true
+        val lower = fold.label.lowercase()
+        return lower.startsWith("<g>") ||
+            lower.startsWith("<g#") ||
+            lower.startsWith("<defs>") ||
+            lower.startsWith("<defs#")
+    }
+
+    // Construye el modelo de líneas visibles ocultando bloques plegados (<g>, <defs>, #region)
+    // sin alterar el texto real ni inyectar marcadores sintéticos dentro del BasicTextField.
+    fun buildLineModel(
         source: String,
         folds: List<FoldRegion>,
         foldedStartLines: Set<Int>
-    ): FoldedProjection {
-        val highlighted = SvgSyntaxHighlighter.highlight(source)
-        val lineCount = source.count { it == '\n' } + 1
+    ): LineFoldProjection {
+        val rawLines = source.split('\n')
+        val lineCount = rawLines.size
 
         val foldByStart = HashMap<Int, FoldRegion>()
         for (f in folds) {
-            if (!foldByStart.containsKey(f.startLine)) {
+            if (isFoldAllowed(f) && f.startLine in 1..lineCount && !foldByStart.containsKey(f.startLine)) {
                 foldByStart[f.startLine] = f
             }
         }
 
-        // Resuelve intervalos activos sin solapamiento (si un bloque externo está plegado, absorbe los internos).
         val activeFolds = HashMap<Int, FoldRegion>()
         var skipUntil = 0
         for (line in 1..lineCount) {
             if (line <= skipUntil) continue
             val candidate = foldByStart[line]
-            if (candidate != null && foldedStartLines.contains(line) && candidate.endLine > line) {
+            if (candidate != null && foldedStartLines.contains(line)) {
                 activeFolds[line] = candidate
-                skipUntil = candidate.endLine
+                skipUntil = candidate.endLine.coerceAtMost(lineCount)
             }
         }
 
         val visibleLines = ArrayList<VisibleLineEntry>(lineCount)
         if (activeFolds.isEmpty()) {
-            for (line in 1..lineCount) {
-                visibleLines.add(VisibleLineEntry(line, foldByStart[line], false))
+            for (i in rawLines.indices) {
+                val lineNum = i + 1
+                visibleLines.add(
+                    VisibleLineEntry(
+                        lineNumber = lineNum,
+                        rawText = rawLines[i],
+                        foldRegion = foldByStart[lineNum],
+                        isFolded = false
+                    )
+                )
             }
-            return FoldedProjection(
+            return LineFoldProjection(
                 visibleLines = visibleLines,
-                transformedText = TransformedText(highlighted, OffsetMapping.Identity)
+                visibleText = source,
+                hasActiveFolds = false
             )
         }
-
-        // Calcula inicio y fin (antes del '\n') de cada línea 1-based.
-        val lineStarts = IntArray(lineCount + 1)
-        val lineEnds = IntArray(lineCount + 1)
-        var currentLine = 1
-        lineStarts[1] = 0
-        for (idx in source.indices) {
-            if (source[idx] == '\n') {
-                lineEnds[currentLine] = idx
-                currentLine++
-                lineStarts[currentLine] = idx + 1
-            }
-        }
-        lineEnds[currentLine] = source.length
-
-        val builder = AnnotatedString.Builder()
-        val origToTrans = IntArray(source.length + 1)
-        val transToOrigList = ArrayList<Int>(source.length + 32)
-        transToOrigList.add(0)
 
         var line = 1
         while (line <= lineCount) {
             val fold = activeFolds[line]
             if (fold == null) {
-                visibleLines.add(VisibleLineEntry(line, foldByStart[line], false))
-                val start = lineStarts[line]
-                val endWithNewline = if (line < lineCount) lineEnds[line] + 1 else lineEnds[line]
-                for (origIdx in start until endWithNewline) {
-                    origToTrans[origIdx] = builder.length
-                    builder.append(highlighted.subSequence(origIdx, origIdx + 1))
-                    transToOrigList.add(origIdx + 1)
-                }
-                origToTrans[endWithNewline] = builder.length
+                visibleLines.add(
+                    VisibleLineEntry(
+                        lineNumber = line,
+                        rawText = rawLines[line - 1],
+                        foldRegion = foldByStart[line],
+                        isFolded = false
+                    )
+                )
                 line++
             } else {
-                val endLine = fold.endLine.coerceAtMost(lineCount)
-                visibleLines.add(VisibleLineEntry(line, fold, true))
-
-                val start = lineStarts[line]
-                val lineEnd = lineEnds[line]
-                for (origIdx in start until lineEnd) {
-                    origToTrans[origIdx] = builder.length
-                    builder.append(highlighted.subSequence(origIdx, origIdx + 1))
-                    transToOrigList.add(origIdx + 1)
-                }
-
-                val summary = " … (${endLine - line}L)"
-                val summaryStart = builder.length
-                builder.append(summary)
-                builder.addStyle(
-                    SpanStyle(color = Color(0xFF90A4AE), background = Color(0xFF242424)),
-                    summaryStart,
-                    builder.length
+                val endLine = fold.endLine.coerceIn(line, lineCount)
+                val hidden = if (endLine > line) rawLines.subList(line, endLine).toList() else emptyList()
+                visibleLines.add(
+                    VisibleLineEntry(
+                        lineNumber = line,
+                        rawText = rawLines[line - 1],
+                        foldRegion = fold,
+                        isFolded = true,
+                        hiddenLineCount = hidden.size,
+                        hiddenLines = hidden
+                    )
                 )
-                for (k in summary.indices) {
-                    transToOrigList.add(lineEnd)
-                }
-
-                // Los caracteres ocultos del bloque plegado mapean al final del marcador visual.
-                val hiddenEnd = lineEnds[endLine]
-                for (origIdx in lineEnd..hiddenEnd) {
-                    origToTrans[origIdx] = builder.length
-                }
-
-                if (endLine < lineCount) {
-                    origToTrans[hiddenEnd] = builder.length
-                    builder.append('\n')
-                    transToOrigList.add(hiddenEnd + 1)
-                    origToTrans[hiddenEnd + 1] = builder.length
-                }
                 line = endLine + 1
             }
         }
-        origToTrans[source.length] = builder.length
 
-        val transToOrig = transToOrigList.toIntArray()
-        val mapping = object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int {
-                return origToTrans[offset.coerceIn(0, origToTrans.lastIndex)]
+        return LineFoldProjection(
+            visibleLines = visibleLines,
+            visibleText = visibleLines.joinToString("\n") { it.rawText },
+            hasActiveFolds = true
+        )
+    }
+
+    // Reconstruye el documento completo tras editar en vista plegada preservando
+    // las líneas ocultas intactas (o desplegando el bloque si su cabecera fue alterada).
+    fun reconcileEdit(
+        projection: LineFoldProjection,
+        nextVisibleText: String
+    ): ReconciledEditResult {
+        if (!projection.hasActiveFolds) {
+            return ReconciledEditResult(nextVisibleText, emptySet())
+        }
+
+        val prevEntries = projection.visibleLines
+        val nextLines = nextVisibleText.split('\n')
+
+        if (nextLines.size == prevEntries.size) {
+            val out = ArrayList<String>(prevEntries.size + 16)
+            for (i in prevEntries.indices) {
+                out.add(nextLines[i])
+                if (prevEntries[i].isFolded) {
+                    out.addAll(prevEntries[i].hiddenLines)
+                }
             }
+            return ReconciledEditResult(out.joinToString("\n"), emptySet())
+        }
 
-            override fun transformedToOriginal(offset: Int): Int {
-                return transToOrig[offset.coerceIn(0, transToOrig.lastIndex)]
+        var prefix = 0
+        while (prefix < prevEntries.size &&
+            prefix < nextLines.size &&
+            prevEntries[prefix].rawText == nextLines[prefix]
+        ) {
+            prefix++
+        }
+
+        var prevSuffix = prevEntries.lastIndex
+        var nextSuffix = nextLines.lastIndex
+        while (prevSuffix >= prefix &&
+            nextSuffix >= prefix &&
+            prevEntries[prevSuffix].rawText == nextLines[nextSuffix]
+        ) {
+            prevSuffix--
+            nextSuffix--
+        }
+
+        val out = ArrayList<String>(nextLines.size + 16)
+        val expanded = LinkedHashSet<Int>()
+
+        for (i in 0 until prefix) {
+            out.add(nextLines[i])
+            if (prevEntries[i].isFolded) out.addAll(prevEntries[i].hiddenLines)
+        }
+
+        for (j in prefix..nextSuffix) {
+            out.add(nextLines[j])
+        }
+        // Si la zona editada modificó el número de líneas sobre una cabecera plegada,
+        // conserva su contenido oculto y marca ese bloque como desplegado.
+        for (i in prefix..prevSuffix) {
+            if (prevEntries[i].isFolded) {
+                out.addAll(prevEntries[i].hiddenLines)
+                expanded.add(prevEntries[i].lineNumber)
             }
         }
 
-        return FoldedProjection(
-            visibleLines = visibleLines,
-            transformedText = TransformedText(builder.toAnnotatedString(), mapping)
-        )
-    }
-}
+        var pIdx = prevSuffix + 1
+        var nIdx = nextSuffix + 1
+        while (pIdx < prevEntries.size && nIdx < nextLines.size) {
+            out.add(nextLines[nIdx])
+            if (prevEntries[pIdx].isFolded) out.addAll(prevEntries[pIdx].hiddenLines)
+            pIdx++
+            nIdx++
+        }
 
-class CodeFoldingVisualTransformation(
-    private val folds: List<FoldRegion>,
-    private val foldedStartLines: Set<Int>
-) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        return CodeFoldingEngine.buildProjection(text.text, folds, foldedStartLines).transformedText
+        return ReconciledEditResult(out.joinToString("\n"), expanded)
+    }
+
+    fun fullSelectionToVisible(
+        fullText: String,
+        fullRange: TextRange,
+        projection: LineFoldProjection
+    ): TextRange {
+        if (!projection.hasActiveFolds) {
+            val len = fullText.length
+            return TextRange(fullRange.start.coerceIn(0, len), fullRange.end.coerceIn(0, len))
+        }
+        fun mapPos(offset: Int): Int {
+            val clamped = offset.coerceIn(0, fullText.length)
+            val before = fullText.substring(0, clamped)
+            val targetLine = before.count { it == '\n' } + 1
+            val lastNl = before.lastIndexOf('\n')
+            val col = if (lastNl == -1) before.length else before.length - lastNl - 1
+
+            var visOffset = 0
+            for (entry in projection.visibleLines) {
+                if (entry.lineNumber == targetLine) {
+                    return (visOffset + col.coerceAtMost(entry.rawText.length))
+                        .coerceIn(0, projection.visibleText.length)
+                }
+                if (entry.lineNumber > targetLine) {
+                    return (visOffset - 1).coerceIn(0, projection.visibleText.length)
+                }
+                visOffset += entry.rawText.length + 1
+            }
+            return projection.visibleText.length
+        }
+        return TextRange(mapPos(fullRange.start), mapPos(fullRange.end))
+    }
+
+    fun visibleSelectionToFull(
+        fullText: String,
+        visibleRange: TextRange,
+        projection: LineFoldProjection
+    ): TextRange {
+        if (!projection.hasActiveFolds) {
+            val len = fullText.length
+            return TextRange(visibleRange.start.coerceIn(0, len), visibleRange.end.coerceIn(0, len))
+        }
+        val visText = projection.visibleText
+        val fullLines = fullText.split('\n')
+
+        val lineStarts = IntArray(fullLines.size + 1)
+        var acc = 0
+        for (i in fullLines.indices) {
+            lineStarts[i + 1] = acc
+            acc += fullLines[i].length + 1
+        }
+
+        fun mapPos(visOffset: Int): Int {
+            val clamped = visOffset.coerceIn(0, visText.length)
+            val before = visText.substring(0, clamped)
+            val visLineIdx = before.count { it == '\n' }
+                .coerceIn(0, projection.visibleLines.lastIndex.coerceAtLeast(0))
+            val lastNl = before.lastIndexOf('\n')
+            val col = if (lastNl == -1) before.length else before.length - lastNl - 1
+            val origLineNum = projection.visibleLines.getOrNull(visLineIdx)?.lineNumber ?: 1
+            val origLineLen = fullLines.getOrNull(origLineNum - 1)?.length ?: 0
+            val base = lineStarts.getOrElse(origLineNum) { 0 }
+            return (base + col.coerceAtMost(origLineLen)).coerceIn(0, fullText.length)
+        }
+
+        return TextRange(mapPos(visibleRange.start), mapPos(visibleRange.end))
     }
 }

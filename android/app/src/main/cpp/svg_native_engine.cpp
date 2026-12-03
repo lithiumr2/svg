@@ -329,7 +329,9 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 OpenFrame open = stack.back();
                 stack.pop_back();
                 nodes[open.nodeIndex].endLine = line;
-                if (line > open.line) {
+                std::string lowerTag = toLowerAscii(nodes[open.nodeIndex].tag);
+                // Solo permite plegar contenedores internos (<g>, <defs>); nunca la raíz <svg>.
+                if (line > open.line && (lowerTag == "g" || lowerTag == "defs")) {
                     const SvgNode& closedNode = nodes[open.nodeIndex];
                     std::string label = "<" + closedNode.tag + (closedNode.id.empty() ? "" : "#" + closedNode.id) + ">";
                     folds.push_back(FoldRegion{open.line, line, label, "tag"});
@@ -441,13 +443,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
             selfClosing
         });
 
-        if (selfClosing) {
-            // Un <path d="..." /> multilínea también puede plegarse.
-            if (line > tagStartLine) {
-                std::string label = "<" + tagName + (idAttr.empty() ? "" : "#" + idAttr) + "/>";
-                folds.push_back(FoldRegion{tagStartLine, line, label, "tag"});
-            }
-        } else {
+        if (!selfClosing) {
             stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx});
         }
     }

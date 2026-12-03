@@ -31,12 +31,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.editor.SvgLayerNode
+import com.lithiumr2.svgeditor.editor.SvgMetrics
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
+// Hoja inferior de Herramientas y Capas: agrupa Formatear XML, Minificar,
+// Plantillas, Copiar SVG y el árbol jerárquico extraído por C++.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LayersSheet(
     layers: List<SvgLayerNode>,
+    metrics: SvgMetrics,
+    viewBoxLabel: String,
+    onFormatXml: () -> Unit,
+    onMinifyXml: () -> Unit,
+    onOpenTemplates: () -> Unit,
+    onCopyAll: () -> Unit,
     onSelectLayer: (SvgLayerNode) -> Unit,
     onToggleVisibility: (SvgLayerNode) -> Unit,
     onDuplicateLayer: (SvgLayerNode) -> Unit,
@@ -54,13 +63,28 @@ fun LayersSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp)
+                .heightIn(max = 480.dp)
                 .padding(bottom = 16.dp)
         ) {
+            // Barra de herramientas XML
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .background(GrayPalette.BgRoot)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ToolButton(label = "Formatear", modifier = Modifier.weight(1f), onClick = onFormatXml)
+                ToolButton(label = "Minificar", modifier = Modifier.weight(1f), onClick = onMinifyXml)
+                ToolButton(label = "Plantillas", modifier = Modifier.weight(1f), onClick = onOpenTemplates)
+                ToolButton(label = "Copiar", modifier = Modifier.weight(1f), onClick = onCopyAll)
+            }
+            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -71,10 +95,10 @@ fun LayersSheet(
                     fontWeight = FontWeight.Medium
                 )
                 Text(
-                    text = "Toca para ir a la línea",
+                    text = "viewBox $viewBoxLabel · ${metrics.byteCount}B",
                     color = GrayPalette.TextMuted,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp
+                    fontSize = 10.sp
                 )
             }
             HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
@@ -178,5 +202,29 @@ fun LayersSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ToolButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+            .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = GrayPalette.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }

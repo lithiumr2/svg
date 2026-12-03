@@ -39,6 +39,8 @@ import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
+// Cajón lateral de proyecto: centraliza cambio de carpeta, creación/apertura de archivos
+// y listado de SVGs disponibles para mantener despejada la barra superior.
 @Composable
 fun ProjectDrawerContent(
     folderName: String?,
@@ -46,7 +48,8 @@ fun ProjectDrawerContent(
     activeUriString: String?,
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
-    onCreateFileInFolder: (String) -> Unit,
+    onCreateNewFile: (String?) -> Unit,
+    onOpenSingleFile: () -> Unit,
     onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit
 ) {
     var creatingFile by remember { mutableStateOf(false) }
@@ -59,7 +62,6 @@ fun ProjectDrawerContent(
             .background(GrayPalette.BgSurface)
             .systemBarsPadding()
     ) {
-        // Cabecera del explorador de carpeta
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -70,7 +72,7 @@ fun ProjectDrawerContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = folderName ?: "Sin carpeta base",
+                text = folderName ?: "Proyecto",
                 color = GrayPalette.TextBright,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -78,49 +80,60 @@ fun ProjectDrawerContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (folderName != null) {
                 Box(
                     modifier = Modifier
                         .size(30.dp)
-                        .clickable(onClick = onSelectFolder),
+                        .clickable(onClick = onRefreshFolder),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = EditorIcons.OpenFile,
-                        contentDescription = "Elegir carpeta",
+                        imageVector = EditorIcons.Refresh,
+                        contentDescription = "Recargar carpeta",
                         tint = GrayPalette.TextSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
-                if (folderName != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clickable(onClick = onRefreshFolder),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = EditorIcons.Refresh,
-                            contentDescription = "Recargar carpeta",
-                            tint = GrayPalette.TextSecondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clickable { creatingFile = !creatingFile },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = EditorIcons.NewFile,
-                            contentDescription = "Nuevo .svg en carpeta",
-                            tint = GrayPalette.TextPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+
+        // Acciones principales de gestión de archivos movidas fuera de la barra superior
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgRoot)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            DrawerActionButton(
+                label = "Nuevo archivo",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    if (folderName != null) {
+                        creatingFile = !creatingFile
+                    } else {
+                        onCreateNewFile(null)
                     }
                 }
-            }
+            )
+            DrawerActionButton(
+                label = "Cambiar carpeta",
+                modifier = Modifier.weight(1f),
+                onClick = onSelectFolder
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgRoot)
+                .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+        ) {
+            DrawerActionButton(
+                label = "Abrir .svg del dispositivo",
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onOpenSingleFile
+            )
         }
         HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
 
@@ -159,7 +172,7 @@ fun ProjectDrawerContent(
                         .clickable {
                             val trimmed = newFileName.trim()
                             if (trimmed.isNotEmpty()) {
-                                onCreateFileInFolder(trimmed)
+                                onCreateNewFile(trimmed)
                                 creatingFile = false
                             }
                         }
@@ -170,27 +183,16 @@ fun ProjectDrawerContent(
         }
 
         if (folderName == null) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(16.dp)
             ) {
                 Text(
-                    text = "Selecciona una carpeta de trabajo para listar archivos .svg y activar autoguardado.",
+                    text = "Elige una carpeta base para listar tus archivos .svg y guardar cambios automáticamente.",
                     color = GrayPalette.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
-                )
-                Text(
-                    text = "Elegir carpeta",
-                    color = GrayPalette.BgRoot,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .background(GrayPalette.TextPrimary, RoundedCornerShape(3.dp))
-                        .clickable(onClick = onSelectFolder)
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         } else if (files.isEmpty()) {
@@ -241,5 +243,30 @@ fun ProjectDrawerContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DrawerActionButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+            .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = GrayPalette.TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

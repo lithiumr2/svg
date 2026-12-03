@@ -91,10 +91,7 @@ fun SvgEditorScreen(
     onOpenSingleFile: () -> Unit,
     onSaveFile: () -> Unit,
     onFlushAutosave: () -> Unit,
-    onCopyWholeSvg: () -> Unit,
-    onCutSelection: () -> Unit,
-    onCopySelection: () -> Unit,
-    onPasteAtCursor: () -> Unit
+    onCopyWholeSvg: () -> Unit
 ) {
     var lastValidSvg by remember { mutableStateOf(SvgTemplates.STARTER_TEMPLATE) }
     var lastValidViewBox by remember { mutableStateOf(ViewBoxBounds()) }
@@ -120,7 +117,7 @@ fun SvgEditorScreen(
     val latestOnUpdateTab by rememberUpdatedState(onUpdateActiveTab)
     val latestFlushAutosave by rememberUpdatedState(onFlushAutosave)
 
-    // Guardado automático en segundo plano (ON_PAUSE) para proteger cambios abiertos.
+    // Guardado automático al pasar a segundo plano (ON_PAUSE).
     val lifecycleOwner = LocalContext.current as? LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         if (lifecycleOwner == null) return@DisposableEffect onDispose {}
@@ -135,7 +132,7 @@ fun SvgEditorScreen(
         }
     }
 
-    // Autoguardado con debounce de 500 ms cuando la pestaña activa apunta a un archivo de la carpeta.
+    // Autoguardado con debounce de 500 ms cuando la pestaña activa pertenece a la carpeta.
     LaunchedEffect(activeTab.id, activeTab.textFieldValue.text, activeTab.fileUri) {
         if (activeTab.fileUri != null && activeTab.isDirty) {
             delay(500L)
@@ -143,7 +140,7 @@ fun SvgEditorScreen(
         }
     }
 
-    // Análisis rápido C++ (JNI) con debounce de 100 ms: valida, extrae capas y regiones plegables.
+    // Análisis estructural C++ (JNI) con debounce de 100 ms: conserva el último render válido.
     LaunchedEffect(activeTab.id, activeTab.textFieldValue.text) {
         delay(100L)
         when (val result = SvgValidator.analyze(activeTab.textFieldValue.text)) {
@@ -164,7 +161,6 @@ fun SvgEditorScreen(
         }
     }
 
-    // Calcula (Línea, Columna) del cursor en tiempo real para la barra de estado.
     val cursorPos = remember(activeTab.textFieldValue.text, activeTab.textFieldValue.selection) {
         val text = activeTab.textFieldValue.text
         val offset = activeTab.textFieldValue.selection.start.coerceIn(0, text.length)
@@ -195,6 +191,11 @@ fun SvgEditorScreen(
 
     fun jumpToLine(lineNumber: Int) {
         val cur = latestActiveTab
+        val enclosingFolds = folds
+            .filter { lineNumber > it.startLine && lineNumber <= it.endLine }
+            .map { it.startLine }
+            .toSet()
+
         val text = cur.textFieldValue.text
         var currentLine = 1
         var offset = 0
@@ -206,7 +207,7 @@ fun SvgEditorScreen(
             offset++
         }
         latestOnUpdateTab(
-            cur.copy(
+            cur.expandFolds(enclosingFolds).copy(
                 textFieldValue = cur.textFieldValue.copy(
                     selection = TextRange(offset),
                     composition = null
@@ -220,8 +221,8 @@ fun SvgEditorScreen(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // Solo permite gesto táctil para cerrar el cajón cuando ya está abierto,
-        // evitando choques con el scroll horizontal del editor o la barra de atajos.
+        // Solo habilita el gesto de cierre cuando el cajón está abierto para no interferir
+        // con el scroll horizontal del editor ni de las pestañas.
         gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             ProjectDrawerContent(
@@ -230,8 +231,16 @@ fun SvgEditorScreen(
                 activeUriString = activeTab.fileUri?.toString(),
                 onSelectFolder = onSelectFolder,
                 onRefreshFolder = onRefreshFolder,
-                onCreateFileInFolder = { name ->
-                    onCreateFileInFolder(name)
+                onCreateNewFile = { name ->
+                    if (name != null) {
+                        onCreateFileInFolder(name)
+                    } else {
+                        onAddTab()
+                    }
+                    scope.launch { drawerState.close() }
+                },
+                onOpenSingleFile = {
+                    onOpenSingleFile()
                     scope.launch { drawerState.close() }
                 },
                 onOpenWorkspaceFile = { file ->
@@ -251,16 +260,17 @@ fun SvgEditorScreen(
             TopToolbar(
                 fileName = activeTab.title,
                 isDirty = activeTab.isDirty,
-                viewBoxLabel = lastValidViewBox.label,
+                canUndo = activeTab.canUndo(),
+                canRedo = activeTab.canRedo(),
                 onToggleDrawer = {
                     scope.launch {
                         if (drawerState.isOpen) drawerState.close() else drawerState.open()
                     }
                 },
-                onNew = { showNewDialog = true },
-                onOpen = onOpenSingleFile,
-                onSave = onSaveFile,
-                onCopy = onCopyWholeSvg
+                onUndo = { latestOnUpdateTab(latestActiveTab.undo()) },
+                onRedo = { latestOnUpdateTab(latestActiveTab.redo()) },
+                onOpenToolsAndLayers = { showLayersSheet = true },
+                onSave = onSaveFile
             )
 
             BoxWithConstraints(
@@ -275,27 +285,10 @@ fun SvgEditorScreen(
                     SvgPreviewPane(
                         validSvg = lastValidSvg,
                         viewBox = lastValidViewBox,
-                        metrics = metrics,
-                        validationError = validationError,
                         canvasBg = canvasBg,
                         showGrid = showGrid,
                         onCycleBackground = { canvasBg = canvasBg.next() },
                         onToggleGrid = { showGrid = !showGrid },
-                        onFormatClick = {
-                            val cur = latestActiveTab
-                            val formatted = SvgNativeBridge.format(cur.textFieldValue.text, minify = false)
-                            latestOnUpdateTab(
-                                cur.applyEdit(TextFieldValue(text = formatted, selection = TextRange(0)))
-                            )
-                        },
-                        onMinifyClick = {
-                            val cur = latestActiveTab
-                            val minified = SvgNativeBridge.format(cur.textFieldValue.text, minify = true)
-                            latestOnUpdateTab(
-                                cur.applyEdit(TextFieldValue(text = minified, selection = TextRange(0)))
-                            )
-                        },
-                        onOpenLayers = { showLayersSheet = true },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(previewHeight)
@@ -352,6 +345,9 @@ fun SvgEditorScreen(
                         onToggleFold = { startLine ->
                             latestOnUpdateTab(latestActiveTab.toggleFold(startLine))
                         },
+                        onExpandFolds = { expanded ->
+                            latestOnUpdateTab(latestActiveTab.expandFolds(expanded))
+                        },
                         scrollToLineRequest = scrollToLineRequest,
                         focusRequester = editorFocusRequester,
                         modifier = Modifier
@@ -361,7 +357,7 @@ fun SvgEditorScreen(
                 }
             }
 
-            // Franja inferior de diagnóstico XML + posición (Línea : Columna)
+            // Franja inferior de estado/error XML + posición del cursor
             HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
             Row(
                 modifier = Modifier
@@ -395,22 +391,39 @@ fun SvgEditorScreen(
                 )
             }
 
-            ShortcutKeyboardBar(
-                canUndo = activeTab.canUndo(),
-                canRedo = activeTab.canRedo(),
-                onUndo = { latestOnUpdateTab(latestActiveTab.undo()) },
-                onRedo = { latestOnUpdateTab(latestActiveTab.redo()) },
-                onCut = onCutSelection,
-                onCopySelection = onCopySelection,
-                onPaste = onPasteAtCursor,
-                onInsert = ::insertShortcut
-            )
+            ShortcutKeyboardBar(onInsert = ::insertShortcut)
         }
     }
 
     if (showLayersSheet) {
         LayersSheet(
             layers = layers,
+            metrics = metrics,
+            viewBoxLabel = lastValidViewBox.label,
+            onFormatXml = {
+                val cur = latestActiveTab
+                val formatted = SvgNativeBridge.format(cur.textFieldValue.text, minify = false)
+                latestOnUpdateTab(
+                    cur.applyEdit(TextFieldValue(text = formatted, selection = TextRange(0)))
+                )
+                showLayersSheet = false
+            },
+            onMinifyXml = {
+                val cur = latestActiveTab
+                val minified = SvgNativeBridge.format(cur.textFieldValue.text, minify = true)
+                latestOnUpdateTab(
+                    cur.applyEdit(TextFieldValue(text = minified, selection = TextRange(0)))
+                )
+                showLayersSheet = false
+            },
+            onOpenTemplates = {
+                showLayersSheet = false
+                showNewDialog = true
+            },
+            onCopyAll = {
+                onCopyWholeSvg()
+                showLayersSheet = false
+            },
             onSelectLayer = { node ->
                 showLayersSheet = false
                 jumpToLine(node.startLine)

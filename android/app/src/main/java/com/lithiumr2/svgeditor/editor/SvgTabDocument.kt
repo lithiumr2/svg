@@ -64,6 +64,11 @@ data class SvgTabDocument(
         return copy(foldedLines = nextFolds)
     }
 
+    fun expandFolds(lines: Set<Int>): SvgTabDocument {
+        if (lines.isEmpty()) return this
+        return copy(foldedLines = foldedLines - lines)
+    }
+
     companion object {
         fun starter(): SvgTabDocument = SvgTabDocument(
             title = SvgTemplates.DEFAULT_FILE_NAME,

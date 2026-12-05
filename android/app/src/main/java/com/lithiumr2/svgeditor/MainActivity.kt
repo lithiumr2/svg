@@ -193,7 +193,14 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val restoredExpanded = session?.expandedFolderUris ?: emptySet()
+                        val validFolderUris = snapshot.folders.map { it.documentUri.toString() }.toSet()
+                        val cachedExpanded = session?.expandedFolderUris
+                            ?.filterTo(LinkedHashSet()) { validFolderUris.contains(it) }
+                        val restoredExpanded = when {
+                            cachedExpanded != null && cachedExpanded.isNotEmpty() -> cachedExpanded
+                            session == null && snapshot.folders.size <= 30 -> validFolderUris
+                            else -> cachedExpanded ?: emptySet()
+                        }
                         val restoredActiveId = restoredTabs.firstOrNull {
                             it.fileUri?.toString() == session?.activeFileUri
                         }?.id ?: restoredTabs.firstOrNull()?.id
@@ -400,6 +407,10 @@ class MainActivity : ComponentActivity() {
                         } else {
                             expandedFolderUris + dirUriStr
                         }
+                        expandedFolderUris = nextExpanded
+                        syncFolderSessionCache(folderUri, tabs, activeTabId, nextExpanded)
+                    },
+                    onSetExpandedFolders = { nextExpanded ->
                         expandedFolderUris = nextExpanded
                         syncFolderSessionCache(folderUri, tabs, activeTabId, nextExpanded)
                     },

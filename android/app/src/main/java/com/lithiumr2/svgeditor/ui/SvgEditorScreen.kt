@@ -103,6 +103,7 @@ fun SvgEditorScreen(
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
     onToggleFolderExpanded: (String) -> Unit,
+    onSetExpandedFolders: (Set<String>) -> Unit,
     onCreateFileInFolder: (String?, Uri?) -> Unit,
     onCreateSubfolder: (String, Uri?) -> Unit,
     onRenameItem: (Uri, String, Boolean) -> Unit,
@@ -313,6 +314,7 @@ fun SvgEditorScreen(
                 expandedFolderUris = expandedFolderUris,
                 activeUriString = activeTab?.fileUri?.toString(),
                 onToggleFolderExpanded = onToggleFolderExpanded,
+                onSetExpandedFolders = onSetExpandedFolders,
                 onSelectFolder = {
                     scope.launch { drawerState.close() }
                     onSelectFolder()

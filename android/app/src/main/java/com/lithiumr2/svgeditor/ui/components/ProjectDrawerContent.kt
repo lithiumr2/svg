@@ -97,6 +97,7 @@ fun ProjectDrawerContent(
     expandedFolderUris: Set<String>,
     activeUriString: String?,
     onToggleFolderExpanded: (String) -> Unit,
+    onSetExpandedFolders: (Set<String>) -> Unit,
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
     onCreateFileInFolder: (preferredName: String, targetParentUri: Uri?) -> Unit,
@@ -137,7 +138,22 @@ fun ProjectDrawerContent(
             .background(GrayPalette.BgSurface)
             .systemBarsPadding()
     ) {
-        // Cabecera de carpeta raíz
+        val folderSvgCounts = remember(folders, files) {
+            val counts = HashMap<String, Int>()
+            files.forEach { file ->
+                var rel = file.relativePath.substringBeforeLast('/', "")
+                while (rel.isNotEmpty()) {
+                    counts[rel] = (counts[rel] ?: 0) + 1
+                    rel = rel.substringBeforeLast('/', "")
+                }
+            }
+            counts
+        }
+        val allExpanded = folders.isNotEmpty() && folders.all {
+            expandedFolderUris.contains(it.documentUri.toString())
+        }
+
+        // Cabecera de carpeta raíz con conteo real de archivos .svg detectados
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -147,15 +163,40 @@ fun ProjectDrawerContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = folderName ?: "Carpeta",
-                color = GrayPalette.TextBright,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = folderName ?: "Carpeta",
+                    color = GrayPalette.TextBright,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${files.size} .svg" + if (folders.isNotEmpty()) " · ${folders.size} carpetas" else "",
+                    color = GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+            if (folders.isNotEmpty()) {
+                Text(
+                    text = if (allExpanded) "Colapsar" else "Expandir",
+                    color = GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .clickable {
+                            if (allExpanded) {
+                                onSetExpandedFolders(emptySet())
+                            } else {
+                                onSetExpandedFolders(folders.map { it.documentUri.toString() }.toSet())
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                )
+            }
             if (folderName != null) {
                 Box(
                     modifier = Modifier
@@ -295,6 +336,7 @@ fun ProjectDrawerContent(
                     when (row) {
                         is TreeRowItem.FolderRow -> FolderTreeRow(
                             folder = row.folder,
+                            svgCount = folderSvgCounts[row.folder.relativePath] ?: 0,
                             isExpanded = row.isExpanded,
                             onToggle = { onToggleFolderExpanded(row.folder.documentUri.toString()) },
                             onNewFileHere = {
@@ -459,6 +501,7 @@ fun ProjectDrawerContent(
 @Composable
 private fun FolderTreeRow(
     folder: WorkspaceFolderNode,
+    svgCount: Int,
     isExpanded: Boolean,
     onToggle: () -> Unit,
     onNewFileHere: () -> Unit,
@@ -506,6 +549,15 @@ private fun FolderTreeRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (svgCount > 0) {
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "$svgCount",
+                color = GrayPalette.TextMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp
+            )
+        }
         Box {
             Box(
                 modifier = Modifier

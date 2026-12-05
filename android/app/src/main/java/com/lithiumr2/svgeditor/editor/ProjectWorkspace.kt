@@ -77,7 +77,8 @@ class ProjectWorkspace(private val context: Context) {
     }
 
     // Recorre recursivamente subcarpetas y .svg dentro del árbol SAF protegiendo contra ciclos.
-    // Devuelve null si la carpeta raíz desapareció o perdió permisos.
+    // Incluye reintento para proveedores asíncronos (EXTRA_LOADING), respaldo sin proyección estricta
+    // y lectura por DocumentFile para no omitir archivos en ningún proveedor SAF de Android.
     fun scanWorkspaceTree(treeUri: Uri): WorkspaceTreeSnapshot? {
         if (!isFolderAccessible(treeUri)) return null
 
@@ -85,7 +86,8 @@ class ProjectWorkspace(private val context: Context) {
         val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
         val folders = ArrayList<WorkspaceFolderNode>()
         val files = ArrayList<WorkspaceSvgFile>()
-        val visitedIds = HashSet<String>()
+        val visitedDirIds = HashSet<String>()
+        val seenFileUris = HashSet<String>()
 
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -95,67 +97,187 @@ class ProjectWorkspace(private val context: Context) {
             DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
 
+        data class RawChildEntry(
+            val docId: String,
+            val docUri: Uri,
+            val name: String,
+            val mime: String,
+            val isDirectory: Boolean,
+            val sizeBytes: Long,
+            val lastModified: Long
+        )
+
+        fun queryChildrenOnce(childrenUri: Uri, useProjection: Boolean): Pair<List<RawChildEntry>?, Boolean> {
+            var isStillLoading = false
+            val entries = runCatching {
+                context.contentResolver.query(
+                    childrenUri,
+                    if (useProjection) projection else null,
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    isStillLoading = runCatching {
+                        cursor.extras?.getBoolean(DocumentsContract.EXTRA_LOADING, false) == true
+                    }.getOrDefault(false)
+
+                    val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+
+                    val rows = ArrayList<RawChildEntry>()
+                    while (cursor.moveToNext()) {
+                        runCatching {
+                            val docId = if (idIdx >= 0 && !cursor.isNull(idIdx)) {
+                                cursor.getString(idIdx)
+                            } else {
+                                null
+                            } ?: return@runCatching
+
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val rawName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                cursor.getString(nameIdx)
+                            } else {
+                                null
+                            } ?: docId.substringAfterLast('/')
+
+                            val mime = if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) {
+                                cursor.getString(mimeIdx) ?: ""
+                            } else {
+                                ""
+                            }
+                            val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                cursor.getLong(sizeIdx)
+                            } else {
+                                0L
+                            }
+                            val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+                                cursor.getLong(modIdx)
+                            } else {
+                                0L
+                            }
+                            val isDir = mime.equals(DocumentsContract.Document.MIME_TYPE_DIR, ignoreCase = true)
+                            rows.add(
+                                RawChildEntry(
+                                    docId = docId,
+                                    docUri = docUri,
+                                    name = rawName,
+                                    mime = mime,
+                                    isDirectory = isDir,
+                                    sizeBytes = size,
+                                    lastModified = modified
+                                )
+                            )
+                        }
+                    }
+                    rows
+                }
+            }.getOrNull()
+            return entries to isStillLoading
+        }
+
+        fun listChildrenResilient(parentDocId: String, parentDocUri: Uri): List<RawChildEntry>? {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+
+            // Si el proveedor indica EXTRA_LOADING=true (p. ej. almacenes externos lentos), reintenta brevemente.
+            for (attempt in 0 until 3) {
+                val (rows, loading) = queryChildrenOnce(childrenUri, useProjection = true)
+                if (rows != null) {
+                    if (!loading || attempt == 2) return rows
+                    runCatching { Thread.sleep(150L) }
+                    continue
+                }
+                break
+            }
+
+            // Respaldo 1: consulta sin proyección estricta por si algún proveedor rechaza columnas opcionales.
+            val (unprojectedRows, _) = queryChildrenOnce(childrenUri, useProjection = false)
+            if (unprojectedRows != null) return unprojectedRows
+
+            // Respaldo 2: DocumentFile.listFiles() usando el árbol SAF.
+            val parentDoc = runCatching {
+                DocumentFile.fromTreeUri(context, parentDocUri)
+                    ?: DocumentFile.fromSingleUri(context, parentDocUri)
+            }.getOrNull() ?: return null
+
+            return runCatching {
+                parentDoc.listFiles().mapNotNull { child ->
+                    val name = child.name ?: return@mapNotNull null
+                    val docId = runCatching { DocumentsContract.getDocumentId(child.uri) }.getOrNull()
+                        ?: child.uri.toString()
+                    RawChildEntry(
+                        docId = docId,
+                        docUri = child.uri,
+                        name = name,
+                        mime = child.type ?: "",
+                        isDirectory = child.isDirectory,
+                        sizeBytes = child.length(),
+                        lastModified = child.lastModified()
+                    )
+                }
+            }.getOrNull()
+        }
+
         fun scanDirectory(
             parentDocId: String,
             parentDocUri: Uri,
             parentRelPath: String,
             depth: Int
         ): Boolean {
-            if (!visitedIds.add(parentDocId)) return true
-            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            if (!visitedDirIds.add(parentDocId)) return true
+            val entries = listChildrenResilient(parentDocId, parentDocUri)
+            if (entries == null) {
+                return depth > 0
+            }
 
             val childFolders = ArrayList<Pair<String, WorkspaceFolderNode>>()
             val childFiles = ArrayList<WorkspaceSvgFile>()
 
-            val queryOk = runCatching {
-                context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                    val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                    val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                    val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                    val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
-                    val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            for (entry in entries) {
+                val cleanName = entry.name.trim()
+                if (cleanName.isEmpty()) continue
+                val relPath = if (parentRelPath.isEmpty()) cleanName else "$parentRelPath/$cleanName"
 
-                    while (cursor.moveToNext()) {
-                        val docId = cursor.getString(idIdx) ?: continue
-                        val name = cursor.getString(nameIdx) ?: continue
-                        val mime = cursor.getString(mimeIdx) ?: ""
-                        val size = cursor.getLong(sizeIdx)
-                        val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) {
-                            cursor.getLong(modIdx)
+                if (entry.isDirectory) {
+                    childFolders.add(
+                        entry.docId to WorkspaceFolderNode(
+                            documentUri = entry.docUri,
+                            parentUri = parentDocUri,
+                            name = cleanName,
+                            relativePath = relPath,
+                            depth = depth
+                        )
+                    )
+                } else {
+                    val isSvg = cleanName.endsWith(".svg", ignoreCase = true) ||
+                        entry.mime.equals("image/svg+xml", ignoreCase = true)
+                    if (isSvg && seenFileUris.add(entry.docUri.toString())) {
+                        val normalizedName = if (cleanName.endsWith(".svg", ignoreCase = true)) {
+                            cleanName
                         } else {
-                            0L
+                            "$cleanName.svg"
                         }
-                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                        val relPath = if (parentRelPath.isEmpty()) name else "$parentRelPath/$name"
-
-                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            childFolders.add(
-                                docId to WorkspaceFolderNode(
-                                    documentUri = docUri,
-                                    parentUri = parentDocUri,
-                                    name = name,
-                                    relativePath = relPath,
-                                    depth = depth
-                                )
-                            )
-                        } else if (name.endsWith(".svg", ignoreCase = true)) {
-                            childFiles.add(
-                                WorkspaceSvgFile(
-                                    documentUri = docUri,
-                                    parentUri = parentDocUri,
-                                    name = name,
-                                    relativePath = relPath,
-                                    sizeBytes = size,
-                                    lastModified = modified,
-                                    depth = depth
-                                )
-                            )
+                        val normalizedRel = if (parentRelPath.isEmpty()) {
+                            normalizedName
+                        } else {
+                            "$parentRelPath/$normalizedName"
                         }
+                        childFiles.add(
+                            WorkspaceSvgFile(
+                                documentUri = entry.docUri,
+                                parentUri = parentDocUri,
+                                name = normalizedName,
+                                relativePath = normalizedRel,
+                                sizeBytes = entry.sizeBytes,
+                                lastModified = entry.lastModified,
+                                depth = depth
+                            )
+                        )
                     }
-                } != null
-            }.getOrDefault(false)
-
-            if (!queryOk && depth == 0) return false
+                }
+            }
 
             childFolders.sortBy { it.second.name.lowercase() }
             childFiles.sortBy { it.name.lowercase() }

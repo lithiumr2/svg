@@ -338,16 +338,11 @@ class ProjectWorkspace(private val context: Context) {
             .toSet()
 
         val targetName = if (!preferredName.isNullOrBlank()) {
-            val trimmed = preferredName.trim().replace('/', '_')
-            val normalized = if (trimmed.endsWith(".svg", ignoreCase = true)) trimmed else "$trimmed.svg"
-            if (normalized == ".svg") return null
+            val normalized = SvgTemplates.buildSvgFileName(preferredName)
+            if (normalized.isEmpty()) return null
             deduplicateFileName(normalized, existingInParent)
         } else {
-            var idx = 1
-            while (existingInParent.contains("svg_$idx.svg")) {
-                idx++
-            }
-            "svg_$idx.svg"
+            "${SvgTemplates.suggestDefaultSvgStem(existingInParent)}.svg"
         }
 
         val createdUri = runCatching {

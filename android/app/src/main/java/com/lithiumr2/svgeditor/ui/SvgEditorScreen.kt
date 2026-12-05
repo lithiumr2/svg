@@ -72,6 +72,7 @@ import com.lithiumr2.svgeditor.editor.ViewBoxBounds
 import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.ui.components.ColorPickerDialog
+import com.lithiumr2.svgeditor.ui.components.CreateSvgDialog
 import com.lithiumr2.svgeditor.ui.components.EditorIcons
 import com.lithiumr2.svgeditor.ui.components.EditorTabsBar
 import com.lithiumr2.svgeditor.ui.components.FindReplaceBar
@@ -91,6 +92,11 @@ import kotlinx.coroutines.launch
 private data class ColorPickerTarget(
     val replaceRange: TextRange,
     val initialHex: String
+)
+
+private data class CreateSvgTarget(
+    val parentUri: Uri?,
+    val label: String
 )
 
 @Composable
@@ -115,7 +121,7 @@ fun SvgEditorScreen(
     onRefreshFolder: () -> Unit,
     onToggleFolderExpanded: (String) -> Unit,
     onSetExpandedFolders: (Set<String>) -> Unit,
-    onCreateFileInFolder: (String?, Uri?) -> Unit,
+    onCreateFileInFolder: (String?, String, Int, Uri?) -> Unit,
     onCreateSubfolder: (String, Uri?) -> Unit,
     onRenameItem: (Uri, String, Boolean) -> Unit,
     onDuplicateFile: (WorkspaceSvgFile) -> Unit,
@@ -168,6 +174,8 @@ fun SvgEditorScreen(
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNewDialog by remember { mutableStateOf(false) }
+    var createSvgTarget by remember { mutableStateOf<CreateSvgTarget?>(null) }
+    var pendingNewTabFocus by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<ColorPickerTarget?>(null) }
 
     // Estado de Buscar y Reemplazar sobre la pestaña activa
@@ -189,6 +197,14 @@ fun SvgEditorScreen(
     val latestFlushAutosave by rememberUpdatedState(onFlushAutosave)
     val latestRefreshOnResume by rememberUpdatedState(onRefreshOnResume)
     val latestPreferences by rememberUpdatedState(preferences)
+
+    LaunchedEffect(activeTab?.id, pendingNewTabFocus) {
+        if (pendingNewTabFocus && activeTab != null) {
+            delay(50L)
+            runCatching { editorFocusRequester.requestFocus() }
+            pendingNewTabFocus = false
+        }
+    }
 
     // Guarda cambios pendientes al pasar a segundo plano y sincroniza cambios externos al regresar.
     val lifecycleOwner = LocalContext.current as? LifecycleOwner
@@ -422,9 +438,8 @@ fun SvgEditorScreen(
                     onSelectFolder()
                 },
                 onRefreshFolder = onRefreshFolder,
-                onCreateFileInFolder = { name, parentUri ->
-                    onCreateFileInFolder(name, parentUri)
-                    scope.launch { drawerState.close() }
+                onRequestCreateSvg = { targetParentUri, targetLabel ->
+                    createSvgTarget = CreateSvgTarget(targetParentUri, targetLabel)
                 },
                 onCreateSubfolder = onCreateSubfolder,
                 onOpenWorkspaceFile = { file ->
@@ -469,14 +484,18 @@ fun SvgEditorScreen(
                     activeTabId = null,
                     onSelectTab = onSelectTab,
                     onCloseTab = onCloseTab,
-                    onAddTab = { onCreateFileInFolder(null, rootUri) }
+                    onAddTab = {
+                        createSvgTarget = CreateSvgTarget(rootUri, folderName ?: "Raíz")
+                    }
                 )
                 ZeroTabsEmptyPane(
                     folderName = folderName ?: "la carpeta",
                     folderPath = folderPath,
                     fileCount = workspaceFiles.size,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onCreateSvg = { onCreateFileInFolder(null, rootUri) },
+                    onCreateSvg = {
+                        createSvgTarget = CreateSvgTarget(rootUri, folderName ?: "Raíz")
+                    },
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -560,7 +579,9 @@ fun SvgEditorScreen(
                             activeTabId = activeTab.id,
                             onSelectTab = onSelectTab,
                             onCloseTab = onCloseTab,
-                            onAddTab = { onCreateFileInFolder(null, rootUri) }
+                            onAddTab = {
+                                createSvgTarget = CreateSvgTarget(rootUri, folderName ?: "Raíz")
+                            }
                         )
 
                         if (showFindReplace) {
@@ -935,6 +956,31 @@ fun SvgEditorScreen(
                 onApplyTemplate(preset)
             },
             onDismiss = { showNewDialog = false }
+        )
+    }
+
+    val activeCreateTarget = createSvgTarget
+    if (activeCreateTarget != null) {
+        val targetUri = activeCreateTarget.parentUri ?: rootUri
+        val existingNamesLower = remember(workspaceFiles, targetUri) {
+            workspaceFiles
+                .filter { targetUri == null || it.parentUri == targetUri }
+                .map { it.name.lowercase() }
+                .toSet()
+        }
+        val suggestedStem = remember(existingNamesLower) {
+            SvgTemplates.suggestDefaultSvgStem(existingNamesLower)
+        }
+        CreateSvgDialog(
+            targetFolderLabel = activeCreateTarget.label,
+            initialStem = suggestedStem,
+            onConfirm = { fileName, initialContent, initialCursorOffset ->
+                createSvgTarget = null
+                pendingNewTabFocus = true
+                scope.launch { drawerState.close() }
+                onCreateFileInFolder(fileName, initialContent, initialCursorOffset, targetUri)
+            },
+            onDismiss = { createSvgTarget = null }
         )
     }
 }

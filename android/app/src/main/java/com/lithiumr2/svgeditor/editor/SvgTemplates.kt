@@ -7,8 +7,70 @@ data class SvgTemplatePreset(
     val code: String
 )
 
+data class MinimalSvgTemplateResult(
+    val code: String,
+    val cursorOffset: Int
+)
+
 object SvgTemplates {
     const val DEFAULT_FILE_NAME = "untitled.svg"
+    const val DEFAULT_VIEWBOX = "0 0 32 32"
+
+    // Normaliza el nombre base editable eliminando diagonales y cualquier sufijo ".svg" repetido.
+    fun normalizeSvgStem(raw: String): String {
+        var clean = raw.replace('/', '_')
+        while (clean.lowercase().endsWith(".svg")) {
+            clean = clean.dropLast(4)
+        }
+        return clean
+    }
+
+    fun buildSvgFileName(rawStem: String): String {
+        val clean = normalizeSvgStem(rawStem.trim()).trimEnd('.', ' ')
+        return if (clean.isEmpty()) "" else "$clean.svg"
+    }
+
+    fun suggestDefaultSvgStem(existingNamesLower: Set<String>): String {
+        var idx = 1
+        while (existingNamesLower.contains("svg_$idx.svg")) {
+            idx++
+        }
+        return "svg_$idx"
+    }
+
+    // Genera el esqueleto mínimo (<svg xmlns="http://www.w3.org/2000/svg" ...>\n\n</svg>)
+    // con el cursor posicionado exactamente en la línea central vacía.
+    fun buildMinimalSvgDocument(
+        viewBox: String = DEFAULT_VIEWBOX,
+        width: String = "",
+        height: String = ""
+    ): MinimalSvgTemplateResult {
+        val cleanViewBox = viewBox.trim().replace("\"", "").ifEmpty { DEFAULT_VIEWBOX }
+        val cleanWidth = width.trim().replace("\"", "")
+        val cleanHeight = height.trim().replace("\"", "")
+
+        val openTag = buildString {
+            append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"")
+            append(cleanViewBox)
+            append('"')
+            if (cleanWidth.isNotEmpty()) {
+                append(" width=\"")
+                append(cleanWidth)
+                append('"')
+            }
+            if (cleanHeight.isNotEmpty()) {
+                append(" height=\"")
+                append(cleanHeight)
+                append('"')
+            }
+            append('>')
+        }
+        val code = "$openTag\n\n</svg>"
+        return MinimalSvgTemplateResult(
+            code = code,
+            cursorOffset = openTag.length + 1
+        )
+    }
 
     val STARTER_TEMPLATE = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">

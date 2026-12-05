@@ -457,13 +457,13 @@ class MainActivity : ComponentActivity() {
                         expandedFolderUris = nextExpanded
                         syncFolderSessionCache(folderUri, tabs, activeTabId, nextExpanded)
                     },
-                    onCreateFileInFolder = { preferredName, targetParentUri ->
+                    onCreateFileInFolder = { preferredName, initialContent, initialCursorOffset, targetParentUri ->
                         val tree = folderUri ?: return@SvgEditorScreen
                         ioScope.launch {
                             val created = workspace.createUniqueSvgFile(
                                 treeUri = tree,
                                 preferredName = preferredName,
-                                initialContent = SvgTemplates.STARTER_TEMPLATE,
+                                initialContent = initialContent,
                                 targetParentUri = targetParentUri
                             )
                             val refreshed = workspace.scanWorkspaceTree(tree)
@@ -480,15 +480,16 @@ class MainActivity : ComponentActivity() {
                                         expandedFolderUris
                                     }
                                     expandedFolderUris = nextExpanded
+                                    val safeCaret = initialCursorOffset.coerceIn(0, initialContent.length)
                                     val newTab = SvgTabDocument(
                                         title = created.name,
                                         relativePath = created.relativePath,
                                         fileUri = created.documentUri,
                                         textFieldValue = TextFieldValue(
-                                            SvgTemplates.STARTER_TEMPLATE,
-                                            TextRange(0)
+                                            initialContent,
+                                            TextRange(safeCaret)
                                         ),
-                                        lastSavedText = SvgTemplates.STARTER_TEMPLATE,
+                                        lastSavedText = initialContent,
                                         lastKnownDiskModified = created.lastModified
                                     )
                                     val nextTabs = tabs + newTab

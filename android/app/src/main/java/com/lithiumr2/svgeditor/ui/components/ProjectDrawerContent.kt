@@ -65,7 +65,6 @@ private sealed interface TreeRowItem {
 }
 
 private sealed interface DrawerModalState {
-    data class CreateFile(val targetParentUri: Uri?, val targetLabel: String) : DrawerModalState
     data class CreateFolder(val targetParentUri: Uri?, val targetLabel: String) : DrawerModalState
     data class RenameItem(
         val targetUri: Uri,
@@ -101,7 +100,7 @@ fun ProjectDrawerContent(
     onSetExpandedFolders: (Set<String>) -> Unit,
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
-    onCreateFileInFolder: (preferredName: String, targetParentUri: Uri?) -> Unit,
+    onRequestCreateSvg: (targetParentUri: Uri?, targetLabel: String) -> Unit,
     onCreateSubfolder: (name: String, parentUri: Uri?) -> Unit,
     onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit,
     onRenameItem: (targetUri: Uri, newName: String, isDirectory: Boolean) -> Unit,
@@ -237,10 +236,7 @@ fun ProjectDrawerContent(
                 label = "+ .svg",
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    modalState = DrawerModalState.CreateFile(
-                        targetParentUri = rootUri,
-                        targetLabel = folderName ?: "Raíz"
-                    )
+                    onRequestCreateSvg(rootUri, folderName ?: "Raíz")
                 }
             )
             DrawerActionButton(
@@ -350,9 +346,9 @@ fun ProjectDrawerContent(
                             isExpanded = row.isExpanded,
                             onToggle = { onToggleFolderExpanded(row.folder.documentUri.toString()) },
                             onNewFileHere = {
-                                modalState = DrawerModalState.CreateFile(
-                                    targetParentUri = row.folder.documentUri,
-                                    targetLabel = row.folder.relativePath
+                                onRequestCreateSvg(
+                                    row.folder.documentUri,
+                                    row.folder.relativePath
                                 )
                             },
                             onNewSubfolderHere = {
@@ -424,20 +420,6 @@ fun ProjectDrawerContent(
     }
 
     when (val modal = modalState) {
-        is DrawerModalState.CreateFile -> {
-            NamePromptDialog(
-                title = "Nuevo archivo .svg",
-                subtitle = "Destino: ${modal.targetLabel}",
-                initialValue = "icon.svg",
-                confirmLabel = "Crear",
-                onConfirm = { name ->
-                    onCreateFileInFolder(name, modal.targetParentUri)
-                    modalState = null
-                },
-                onDismiss = { modalState = null }
-            )
-        }
-
         is DrawerModalState.CreateFolder -> {
             NamePromptDialog(
                 title = "Nueva subcarpeta",

@@ -66,6 +66,9 @@ fun SvgCodeEditor(
     value: TextFieldValue,
     folds: List<FoldRegion>,
     foldedLines: Set<Int>,
+    fontSizeSp: Int,
+    wordWrap: Boolean,
+    showLineNumbers: Boolean,
     onValueChange: (TextFieldValue, Set<Int>?) -> Unit,
     onToggleFold: (Int) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
@@ -112,15 +115,51 @@ fun SvgCodeEditor(
         }
     }
 
+    val resolvedFontSize = fontSizeSp.coerceIn(11, 18)
+    val resolvedLineHeightSp = resolvedFontSize + 7
     val density = LocalDensity.current
-    val lineHeightPx = with(density) { 20.sp.toPx() }
-    val lineHeightDp = with(density) { 20.sp.toDp() }
+    val lineHeightPx = with(density) { resolvedLineHeightSp.sp.toPx() }
+    val lineHeightDp = with(density) { resolvedLineHeightSp.sp.toDp() }
+
+    // Calcula alturas reales por línea lógica para mantener alineados números y flechas incluso con Word Wrap activo.
+    val wrappedRowMetrics = remember(projection, textLayoutResult, wordWrap) {
+        val count = projection.visibleLines.size
+        val starts = IntArray(count)
+        var offset = 0
+        for (i in 0 until count) {
+            starts[i] = offset
+            offset += projection.visibleLines[i].rawText.length + 1
+        }
+        val layout = textLayoutResult
+        if (layout == null || !wordWrap) {
+            Pair(null as IntArray?, null as FloatArray?)
+        } else {
+            val visLen = projection.visibleText.length
+            val firstVisualLines = IntArray(count)
+            val heightsPx = FloatArray(count)
+            for (i in 0 until count) {
+                val startOff = starts[i].coerceIn(0, visLen)
+                val endOff = (starts[i] + projection.visibleLines[i].rawText.length).coerceIn(startOff, visLen)
+                val lStart = layout.getLineForOffset(startOff).coerceIn(0, (layout.lineCount - 1).coerceAtLeast(0))
+                val lEnd = layout.getLineForOffset(endOff).coerceIn(lStart, (layout.lineCount - 1).coerceAtLeast(0))
+                firstVisualLines[i] = lStart
+                heightsPx[i] = (layout.getLineBottom(lEnd) - layout.getLineTop(lStart)).coerceAtLeast(lineHeightPx)
+            }
+            Pair(firstVisualLines, heightsPx)
+        }
+    }
 
     LaunchedEffect(scrollToLineRequest) {
         val req = scrollToLineRequest ?: return@LaunchedEffect
         val visualIdx = projection.visibleLines.indexOfFirst { it.lineNumber >= req.first }
             .takeIf { it >= 0 } ?: 0
-        val targetY = (visualIdx * lineHeightPx).toInt()
+        val layout = textLayoutResult
+        val mappedVisLine = wrappedRowMetrics.first?.getOrNull(visualIdx)
+        val targetY = if (wordWrap && layout != null && mappedVisLine != null && mappedVisLine < layout.lineCount) {
+            layout.getLineTop(mappedVisLine).toInt()
+        } else {
+            (visualIdx * lineHeightPx).toInt()
+        }
         verticalScroll.animateScrollTo(targetY)
     }
 
@@ -147,85 +186,94 @@ fun SvgCodeEditor(
             .fillMaxSize()
             .background(GrayPalette.BgSurface)
     ) {
-        // Margen izquierdo con numeración sincronizada a 20.sp y pestañas de plegado estilo Godot 4 (▾ / ▸)
-        Column(
-            modifier = Modifier
-                .fillMaxHeight()
-                .widthIn(min = 56.dp)
-                .background(GrayPalette.BgRoot)
-                .verticalScroll(verticalScroll)
-                .padding(vertical = 10.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.End
-        ) {
-            projection.visibleLines.forEach { entry ->
-                val isActive = entry.lineNumber == activeLine
-                Row(
-                    modifier = Modifier
-                        .height(lineHeightDp)
-                        .background(if (isActive) GrayPalette.BgElevated else GrayPalette.BgRoot)
-                        .padding(start = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Text(
-                        text = entry.lineNumber.toString(),
-                        color = if (isActive) GrayPalette.TextBright else GrayPalette.TextMuted,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        lineHeight = 20.sp,
-                        textAlign = TextAlign.End
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Box(
+        if (showLineNumbers) {
+            // Margen izquierdo con numeración sincronizada y pestañas de plegado estilo Godot 4 (⌄ / ›)
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(min = 56.dp)
+                    .background(GrayPalette.BgRoot)
+                    .verticalScroll(verticalScroll)
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                projection.visibleLines.forEachIndexed { idx, entry ->
+                    val isActive = entry.lineNumber == activeLine
+                    val rowHeightDp = wrappedRowMetrics.second?.getOrNull(idx)?.let { px ->
+                        with(density) { px.toDp() }
+                    } ?: lineHeightDp
+
+                    Row(
                         modifier = Modifier
-                            .width(20.dp)
-                            .height(lineHeightDp)
-                            .then(
-                                if (entry.foldRegion != null) {
-                                    Modifier.clickable { onToggleFold(entry.lineNumber) }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
+                            .height(rowHeightDp)
+                            .background(if (isActive) GrayPalette.BgElevated else GrayPalette.BgRoot)
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        if (entry.foldRegion != null) {
-                            val chevronColor = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextSecondary
-                            Canvas(modifier = Modifier.size(10.dp)) {
-                                val path = Path()
-                                if (entry.isFolded) {
-                                    // Chevron hacia la derecha (›) estilo Godot 4
-                                    path.moveTo(size.width * 0.34f, size.height * 0.18f)
-                                    path.lineTo(size.width * 0.72f, size.height * 0.50f)
-                                    path.lineTo(size.width * 0.34f, size.height * 0.82f)
-                                } else {
-                                    // Chevron hacia abajo (⌄) estilo Godot 4
-                                    path.moveTo(size.width * 0.18f, size.height * 0.34f)
-                                    path.lineTo(size.width * 0.50f, size.height * 0.72f)
-                                    path.lineTo(size.width * 0.82f, size.height * 0.34f)
-                                }
-                                drawPath(
-                                    path = path,
-                                    color = chevronColor,
-                                    style = Stroke(
-                                        width = 1.6.dp.toPx(),
-                                        cap = StrokeCap.Round,
-                                        join = StrokeJoin.Round
+                        Box(
+                            modifier = Modifier.height(lineHeightDp),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            Text(
+                                text = entry.lineNumber.toString(),
+                                color = if (isActive) GrayPalette.TextBright else GrayPalette.TextMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = (resolvedFontSize - 2).coerceAtLeast(9).sp,
+                                lineHeight = resolvedLineHeightSp.sp,
+                                textAlign = TextAlign.End
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(20.dp)
+                                .height(lineHeightDp)
+                                .then(
+                                    if (entry.foldRegion != null) {
+                                        Modifier.clickable { onToggleFold(entry.lineNumber) }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (entry.foldRegion != null) {
+                                val chevronColor = if (entry.isFolded) GrayPalette.TextBright else GrayPalette.TextSecondary
+                                Canvas(modifier = Modifier.size(10.dp)) {
+                                    val path = Path()
+                                    if (entry.isFolded) {
+                                        path.moveTo(size.width * 0.34f, size.height * 0.18f)
+                                        path.lineTo(size.width * 0.72f, size.height * 0.50f)
+                                        path.lineTo(size.width * 0.34f, size.height * 0.82f)
+                                    } else {
+                                        path.moveTo(size.width * 0.18f, size.height * 0.34f)
+                                        path.lineTo(size.width * 0.50f, size.height * 0.72f)
+                                        path.lineTo(size.width * 0.82f, size.height * 0.34f)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = chevronColor,
+                                        style = Stroke(
+                                            width = 1.6.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                            join = StrokeJoin.Round
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(GrayPalette.BorderSubtle)
-        )
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(GrayPalette.BorderSubtle)
+            )
+        }
 
         BoxWithConstraints(
             modifier = Modifier
@@ -236,13 +284,20 @@ fun SvgCodeEditor(
             val containerHeightPx = with(density) { maxHeight.toPx() }
             val padPx = with(density) { 10.dp.toPx() }
 
-            Box(
-                modifier = Modifier
+            val scrollModifier = if (wordWrap) {
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(verticalScroll)
+                    .padding(10.dp)
+            } else {
+                Modifier
                     .fillMaxSize()
                     .verticalScroll(verticalScroll)
                     .horizontalScroll(horizontalScroll)
                     .padding(10.dp)
-            ) {
+            }
+
+            Box(modifier = scrollModifier) {
                 BasicTextField(
                     value = visibleFieldValue,
                     onValueChange = { nextVisible ->
@@ -273,14 +328,20 @@ fun SvgCodeEditor(
                             )
                         }
                     },
-                    modifier = Modifier
-                        .widthIn(min = 340.dp)
-                        .focusRequester(focusRequester),
+                    modifier = if (wordWrap) {
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester)
+                    } else {
+                        Modifier
+                            .widthIn(min = 340.dp)
+                            .focusRequester(focusRequester)
+                    },
                     textStyle = TextStyle(
                         color = GrayPalette.TextPrimary,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        lineHeight = 20.sp
+                        fontSize = resolvedFontSize.sp,
+                        lineHeight = resolvedLineHeightSp.sp
                     ),
                     cursorBrush = SolidColor(GrayPalette.TextBright),
                     visualTransformation = syntaxVisualTransformation,
@@ -288,13 +349,15 @@ fun SvgCodeEditor(
                 )
             }
 
-            // Insignia clicable [···] al final de cada línea plegada (estilo Godot 4) para expandirla al tocar.
+            // Insignia clicable [···] al final de cada línea plegada para expandirla al tocar.
             val layout = textLayoutResult
+            val effectiveScrollX = if (wordWrap) 0 else horizontalScroll.value
             if (layout != null && projection.hasActiveFolds) {
                 projection.visibleLines.forEachIndexed { visIdx, entry ->
-                    if (entry.isFolded && visIdx < layout.lineCount) {
-                        val badgeX = layout.getLineRight(visIdx) + padPx + 6f - horizontalScroll.value
-                        val badgeY = layout.getLineTop(visIdx) + padPx + 2f - verticalScroll.value
+                    val layoutLine = wrappedRowMetrics.first?.getOrNull(visIdx) ?: visIdx
+                    if (entry.isFolded && layoutLine < layout.lineCount) {
+                        val badgeX = layout.getLineRight(layoutLine) + padPx + 6f - effectiveScrollX
+                        val badgeY = layout.getLineTop(layoutLine) + padPx + 2f - verticalScroll.value
                         if (badgeY > -lineHeightPx && badgeY < containerHeightPx) {
                             Box(
                                 modifier = Modifier
@@ -324,7 +387,7 @@ fun SvgCodeEditor(
                 val popupW = with(density) { 210.dp.toPx() }
                 val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }
 
-                val rawX = cursorRect.left + padPx - horizontalScroll.value
+                val rawX = cursorRect.left + padPx - effectiveScrollX
                 val rawYBelow = cursorRect.bottom + padPx + 4f - verticalScroll.value
                 val rawYAbove = cursorRect.top + padPx - popupH - 4f - verticalScroll.value
 

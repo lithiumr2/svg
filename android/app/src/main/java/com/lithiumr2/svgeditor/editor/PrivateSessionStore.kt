@@ -12,13 +12,25 @@ data class CachedTabState(
 
 data class FolderSessionCache(
     val openTabs: List<CachedTabState> = emptyList(),
-    val activeFileUri: String? = null
+    val activeFileUri: String? = null,
+    val expandedFolderUris: Set<String> = emptySet()
 )
 
+// Preferencias completas de la aplicación persistidas exclusivamente en filesDir.
 data class EditorPreferences(
     val canvasBgId: String = CanvasBackground.DARK.id,
     val showGrid: Boolean = false,
-    val previewFraction: Float = 0.40f
+    val gridStep: Int = 8,
+    val showCenterAxes: Boolean = true,
+    val previewFraction: Float = 0.40f,
+    val fontSizeSp: Int = 13,
+    val tabWidth: Int = 2,
+    val wordWrap: Boolean = false,
+    val showLineNumbers: Boolean = true,
+    val autosaveEnabled: Boolean = true,
+    val autosaveIntervalMs: Long = 500L,
+    val renderDebounceMs: Long = 100L,
+    val useNativeCppEngine: Boolean = true
 )
 
 data class PrivateAppState(
@@ -28,7 +40,7 @@ data class PrivateAppState(
 )
 
 // Almacena exclusivamente metadatos privados de la app en context.filesDir:
-// carpeta vinculada, preferencias del visor y pestañas abiertas indexadas por folderKey.
+// carpeta vinculada, preferencias del editor/visor/motor C++ y estado de sesión por carpeta.
 // Nunca guarda contenido SVG ni el historial Undo/Redo en disco.
 class PrivateSessionStore(context: Context) {
 
@@ -73,12 +85,31 @@ class PrivateSessionStore(context: Context) {
 
         val prefsObj = root.optJSONObject("preferences")
         val preferences = if (prefsObj != null) {
+            val rawGridStep = prefsObj.optInt("gridStep", 8)
+            val safeGridStep = if (rawGridStep in ALLOWED_GRID_STEPS) rawGridStep else 8
+            val rawTabWidth = prefsObj.optInt("tabWidth", 2)
+            val safeTabWidth = if (rawTabWidth == 4) 4 else 2
+            val rawAutosaveMs = prefsObj.optLong("autosaveIntervalMs", 500L)
+            val safeAutosaveMs = if (rawAutosaveMs in ALLOWED_AUTOSAVE_MS) rawAutosaveMs else 500L
+            val rawDebounceMs = prefsObj.optLong("renderDebounceMs", 100L)
+            val safeDebounceMs = if (rawDebounceMs in ALLOWED_DEBOUNCE_MS) rawDebounceMs else 100L
+
             EditorPreferences(
                 canvasBgId = prefsObj.optString("canvasBgId", CanvasBackground.DARK.id),
                 showGrid = prefsObj.optBoolean("showGrid", false),
+                gridStep = safeGridStep,
+                showCenterAxes = prefsObj.optBoolean("showCenterAxes", true),
                 previewFraction = prefsObj.optDouble("previewFraction", 0.40)
                     .toFloat()
-                    .coerceIn(0.18f, 0.70f)
+                    .coerceIn(0.18f, 0.70f),
+                fontSizeSp = prefsObj.optInt("fontSizeSp", 13).coerceIn(11, 18),
+                tabWidth = safeTabWidth,
+                wordWrap = prefsObj.optBoolean("wordWrap", false),
+                showLineNumbers = prefsObj.optBoolean("showLineNumbers", true),
+                autosaveEnabled = prefsObj.optBoolean("autosaveEnabled", true),
+                autosaveIntervalMs = safeAutosaveMs,
+                renderDebounceMs = safeDebounceMs,
+                useNativeCppEngine = prefsObj.optBoolean("useNativeCppEngine", true)
             )
         } else {
             EditorPreferences()
@@ -109,10 +140,19 @@ class PrivateSessionStore(context: Context) {
                         openTabs.add(CachedTabState(uriString = uriStr, foldedLines = folded))
                     }
                 }
+                val expandedArr = sessionJson.optJSONArray("expandedFolderUris")
+                val expanded = LinkedHashSet<String>()
+                if (expandedArr != null) {
+                    for (k in 0 until expandedArr.length()) {
+                        val u = expandedArr.optString(k, "")
+                        if (u.isNotBlank()) expanded.add(u)
+                    }
+                }
                 val activeFileUri = sessionJson.optString("activeFileUri", "").ifBlank { null }
                 sessionsMap[folderKey] = FolderSessionCache(
                     openTabs = openTabs,
-                    activeFileUri = activeFileUri
+                    activeFileUri = activeFileUri,
+                    expandedFolderUris = expanded
                 )
             }
         }
@@ -130,10 +170,21 @@ class PrivateSessionStore(context: Context) {
             root.put("activeFolderUri", state.activeFolderUri)
         }
 
+        val p = state.preferences
         val prefsObj = JSONObject().apply {
-            put("canvasBgId", state.preferences.canvasBgId)
-            put("showGrid", state.preferences.showGrid)
-            put("previewFraction", state.preferences.previewFraction.toDouble())
+            put("canvasBgId", p.canvasBgId)
+            put("showGrid", p.showGrid)
+            put("gridStep", p.gridStep)
+            put("showCenterAxes", p.showCenterAxes)
+            put("previewFraction", p.previewFraction.toDouble())
+            put("fontSizeSp", p.fontSizeSp)
+            put("tabWidth", p.tabWidth)
+            put("wordWrap", p.wordWrap)
+            put("showLineNumbers", p.showLineNumbers)
+            put("autosaveEnabled", p.autosaveEnabled)
+            put("autosaveIntervalMs", p.autosaveIntervalMs)
+            put("renderDebounceMs", p.renderDebounceMs)
+            put("useNativeCppEngine", p.useNativeCppEngine)
         }
         root.put("preferences", prefsObj)
 
@@ -149,8 +200,11 @@ class PrivateSessionStore(context: Context) {
                 }
                 tabsArr.put(tabObj)
             }
+            val expandedArr = JSONArray()
+            session.expandedFolderUris.sorted().forEach { expandedArr.put(it) }
             val sessionJson = JSONObject().apply {
                 put("openTabs", tabsArr)
+                put("expandedFolderUris", expandedArr)
                 if (session.activeFileUri != null) {
                     put("activeFileUri", session.activeFileUri)
                 }
@@ -165,5 +219,8 @@ class PrivateSessionStore(context: Context) {
         private const val STATE_FILE_NAME = "svg_editor_private_state.json"
         private const val LEGACY_PREFS_NAME = "svg_ide_workspace"
         private const val LEGACY_KEY_TREE_URI = "persisted_tree_uri"
+        private val ALLOWED_GRID_STEPS = setOf(1, 4, 8, 16)
+        private val ALLOWED_AUTOSAVE_MS = setOf(500L, 1000L, 2000L)
+        private val ALLOWED_DEBOUNCE_MS = setOf(50L, 100L, 250L)
     }
 }

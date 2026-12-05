@@ -27,13 +27,16 @@ import com.lithiumr2.svgeditor.editor.PrivateSessionStore
 import com.lithiumr2.svgeditor.editor.ProjectWorkspace
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.editor.SvgTemplates
+import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
+import com.lithiumr2.svgeditor.editor.WorkspaceTreeSnapshot
 import com.lithiumr2.svgeditor.ui.SvgEditorScreen
 import com.lithiumr2.svgeditor.ui.theme.SvgEditorTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,16 +67,28 @@ class MainActivity : ComponentActivity() {
                 var isInitializing by remember { mutableStateOf(true) }
                 var privateState by remember { mutableStateOf(PrivateAppState()) }
                 var folderUri by remember { mutableStateOf<Uri?>(null) }
+                var rootDocUri by remember { mutableStateOf<Uri?>(null) }
                 var folderName by remember { mutableStateOf<String?>(null) }
                 var folderNotice by remember { mutableStateOf<String?>(null) }
+                var workspaceFolders by remember { mutableStateOf<List<WorkspaceFolderNode>>(emptyList()) }
                 var workspaceFiles by remember { mutableStateOf<List<WorkspaceSvgFile>>(emptyList()) }
+                var expandedFolderUris by remember { mutableStateOf<Set<String>>(emptySet()) }
 
                 var tabs by remember { mutableStateOf<List<SvgTabDocument>>(emptyList()) }
                 var activeTabId by remember { mutableStateOf<String?>(null) }
                 var isSaving by remember { mutableStateOf(false) }
                 var saveErrorNotice by remember { mutableStateOf<String?>(null) }
+                var statusNotice by remember { mutableStateOf<String?>(null) }
 
                 val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+
+                // Limpia avisos breves de estado tras unos segundos sin afectar el código abierto.
+                LaunchedEffect(statusNotice) {
+                    if (statusNotice != null) {
+                        delay(2600L)
+                        statusNotice = null
+                    }
+                }
 
                 fun persistPrivateStateAsync(nextState: PrivateAppState) {
                     privateState = nextState
@@ -82,12 +97,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Sincroniza en filesDir únicamente referencias URI y líneas plegadas de la carpeta actual
-                // (sin contenido SVG ni historial Undo/Redo).
+                // Sincroniza en filesDir únicamente referencias URI, subcarpetas expandidas y líneas plegadas.
+                // Nunca guarda contenido SVG ni el historial Undo/Redo en disco.
                 fun syncFolderSessionCache(
                     targetFolder: Uri?,
                     nextTabs: List<SvgTabDocument>,
-                    nextActiveId: String?
+                    nextActiveId: String?,
+                    nextExpandedFolders: Set<String> = expandedFolderUris
                 ) {
                     val folderKey = targetFolder?.toString() ?: return
                     val activeUriStr = nextTabs.firstOrNull { it.id == nextActiveId }?.fileUri?.toString()
@@ -99,7 +115,8 @@ class MainActivity : ComponentActivity() {
                     val updatedSessions = privateState.sessionsByFolder.toMutableMap()
                     updatedSessions[folderKey] = FolderSessionCache(
                         openTabs = cachedTabs,
-                        activeFileUri = activeUriStr
+                        activeFileUri = activeUriStr,
+                        expandedFolderUris = nextExpandedFolders
                     )
                     persistPrivateStateAsync(
                         privateState.copy(
@@ -109,18 +126,28 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                fun applySnapshot(snapshot: WorkspaceTreeSnapshot) {
+                    rootDocUri = snapshot.rootUri
+                    workspaceFolders = snapshot.folders
+                    workspaceFiles = snapshot.files
+                }
+
                 fun handleRevokedFolder(reason: String) {
                     folderUri = null
+                    rootDocUri = null
                     folderName = null
+                    workspaceFolders = emptyList()
                     workspaceFiles = emptyList()
+                    expandedFolderUris = emptySet()
                     tabs = emptyList()
                     activeTabId = null
                     saveErrorNotice = null
+                    statusNotice = null
                     folderNotice = reason
                     persistPrivateStateAsync(privateState.copy(activeFolderUri = null))
                 }
 
-                // Carga la lista real de .svg desde SAF y restaura las pestañas cacheadas de esa carpeta.
+                // Escanea recursivamente la carpeta SAF y restaura las pestañas cacheadas de esa carpeta.
                 fun loadFolderAndRestoreSession(treeUri: Uri, cachedState: PrivateAppState) {
                     ioScope.launch {
                         if (!workspace.isFolderAccessible(treeUri)) {
@@ -134,8 +161,8 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val name = workspace.queryFolderName(treeUri)
-                        val files = workspace.listSvgFiles(treeUri)
-                        if (files == null) {
+                        val snapshot = workspace.scanWorkspaceTree(treeUri)
+                        if (snapshot == null) {
                             withContext(Dispatchers.Main) {
                                 isInitializing = false
                                 handleRevokedFolder("No se pudo leer la carpeta seleccionada.")
@@ -143,7 +170,7 @@ class MainActivity : ComponentActivity() {
                             return@launch
                         }
 
-                        val filesByUri = files.associateBy { it.documentUri.toString() }
+                        val filesByUri = snapshot.files.associateBy { it.documentUri.toString() }
                         val session = cachedState.sessionsByFolder[treeUri.toString()]
                         val restoredTabs = ArrayList<SvgTabDocument>()
 
@@ -154,15 +181,18 @@ class MainActivity : ComponentActivity() {
                                 restoredTabs.add(
                                     SvgTabDocument(
                                         title = fileEntry.name,
+                                        relativePath = fileEntry.relativePath,
                                         fileUri = fileEntry.documentUri,
                                         textFieldValue = TextFieldValue(content, TextRange(0)),
                                         lastSavedText = content,
+                                        lastKnownDiskModified = fileEntry.lastModified,
                                         foldedLines = cached.foldedLines
                                     )
                                 )
                             }
                         }
 
+                        val restoredExpanded = session?.expandedFolderUris ?: emptySet()
                         val restoredActiveId = restoredTabs.firstOrNull {
                             it.fileUri?.toString() == session?.activeFileUri
                         }?.id ?: restoredTabs.firstOrNull()?.id
@@ -171,16 +201,16 @@ class MainActivity : ComponentActivity() {
                             folderUri = treeUri
                             folderName = name
                             folderNotice = null
-                            workspaceFiles = files
+                            applySnapshot(snapshot)
+                            expandedFolderUris = restoredExpanded
                             tabs = restoredTabs
                             activeTabId = restoredActiveId
                             isInitializing = false
-                            syncFolderSessionCache(treeUri, restoredTabs, restoredActiveId)
+                            syncFolderSessionCache(treeUri, restoredTabs, restoredActiveId, restoredExpanded)
                         }
                     }
                 }
 
-                // Carga inicial única desde filesDir sin bloquear el hilo principal.
                 LaunchedEffect(Unit) {
                     val loaded = withContext(Dispatchers.IO) { sessionStore.load() }
                     privateState = loaded
@@ -192,46 +222,59 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Refresca la lista de archivos y sincroniza cambios externos en disco (limpiando Undo/Redo).
+                // Al volver a la app o refrescar el árbol, recarga automáticamente archivos modificados en disco
+                // (comparando contra lastSavedText para no pisar ediciones locales mientras el disco no haya cambiado).
                 fun refreshFolderAndSyncExternal() {
                     val tree = folderUri ?: return
                     val currentTabsSnapshot = tabs
                     ioScope.launch {
-                        val files = workspace.listSvgFiles(tree)
-                        if (files == null) {
+                        val snapshot = workspace.scanWorkspaceTree(tree)
+                        if (snapshot == null) {
                             withContext(Dispatchers.Main) {
                                 handleRevokedFolder("Se perdió el acceso a la carpeta seleccionada.")
                             }
                             return@launch
                         }
-                        val filesByUri = files.associateBy { it.documentUri.toString() }
-                        val diskUpdates = HashMap<String, String?>()
+                        val filesByUri = snapshot.files.associateBy { it.documentUri.toString() }
+                        val removedTabIds = HashSet<String>()
+                        val reloadedFromDisk = HashMap<String, Pair<String, Long>>()
+                        val baselineSynced = HashMap<String, Pair<String, Long>>()
+
                         for (tab in currentTabsSnapshot) {
                             val uriStr = tab.fileUri?.toString() ?: continue
                             val entry = filesByUri[uriStr]
                             if (entry == null || !workspace.isDocumentReadable(entry.documentUri)) {
-                                diskUpdates[tab.id] = null
-                            } else if (!tab.isDirty) {
-                                val diskText = workspace.readText(entry.documentUri)
-                                if (diskText != null && diskText != tab.lastSavedText) {
-                                    diskUpdates[tab.id] = diskText
+                                removedTabIds.add(tab.id)
+                                continue
+                            }
+                            val diskText = workspace.readText(entry.documentUri) ?: continue
+                            if (diskText != tab.lastSavedText) {
+                                if (diskText == tab.textFieldValue.text) {
+                                    baselineSynced[tab.id] = diskText to entry.lastModified
+                                } else {
+                                    reloadedFromDisk[tab.id] = diskText to entry.lastModified
                                 }
                             }
                         }
 
                         withContext(Dispatchers.Main) {
-                            workspaceFiles = files
-                            if (diskUpdates.isNotEmpty()) {
+                            applySnapshot(snapshot)
+                            if (removedTabIds.isNotEmpty() ||
+                                reloadedFromDisk.isNotEmpty() ||
+                                baselineSynced.isNotEmpty()
+                            ) {
                                 val nextTabs = tabs.mapNotNull { tab ->
-                                    if (!diskUpdates.containsKey(tab.id)) {
-                                        tab
-                                    } else {
-                                        val externalText = diskUpdates[tab.id]
-                                        if (externalText == null) {
-                                            null
-                                        } else {
-                                            tab.syncExternalDiskUpdate(externalText)
+                                    when {
+                                        removedTabIds.contains(tab.id) -> null
+                                        reloadedFromDisk.containsKey(tab.id) -> {
+                                            val (diskText, mod) = reloadedFromDisk.getValue(tab.id)
+                                            tab.syncExternalDiskUpdate(diskText, mod)
                                         }
+                                        baselineSynced.containsKey(tab.id) -> {
+                                            val (diskText, mod) = baselineSynced.getValue(tab.id)
+                                            tab.markSaved(diskText, mod)
+                                        }
+                                        else -> tab
                                     }
                                 }
                                 tabs = nextTabs
@@ -242,6 +285,11 @@ class MainActivity : ComponentActivity() {
                                 }
                                 activeTabId = nextActive
                                 syncFolderSessionCache(tree, nextTabs, nextActive)
+                                if (reloadedFromDisk.isNotEmpty()) {
+                                    statusNotice = "Archivo recargado por cambio externo en disco"
+                                } else if (removedTabIds.isNotEmpty()) {
+                                    statusNotice = "Se cerró un archivo eliminado fuera de la app"
+                                }
                             }
                         }
                     }
@@ -273,28 +321,29 @@ class MainActivity : ComponentActivity() {
                                 return@withLock
                             }
 
-                            val savedSnapshots = HashMap<String, String>()
+                            val savedSnapshots = HashMap<String, Pair<String, Long>>()
                             var hadWriteError = false
                             for ((tabId, uri, textSnapshot) in dirtySnapshots) {
                                 if (workspace.writeText(uri, textSnapshot)) {
-                                    savedSnapshots[tabId] = textSnapshot
+                                    val mod = workspace.queryLastModified(uri)
+                                    savedSnapshots[tabId] = textSnapshot to mod
                                 } else {
                                     hadWriteError = true
                                 }
                             }
 
-                            val refreshedFiles = workspace.listSvgFiles(tree)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
                             withContext(Dispatchers.Main) {
                                 isSaving = false
-                                if (refreshedFiles == null) {
+                                if (refreshed == null) {
                                     handleRevokedFolder("La carpeta ya no está disponible.")
                                     return@withContext
                                 }
-                                workspaceFiles = refreshedFiles
+                                applySnapshot(refreshed)
                                 if (savedSnapshots.isNotEmpty()) {
                                     tabs = tabs.map { cur ->
-                                        val written = savedSnapshots[cur.id]
-                                        if (written != null) cur.copy(lastSavedText = written) else cur
+                                        val saved = savedSnapshots[cur.id]
+                                        if (saved != null) cur.markSaved(saved.first, saved.second) else cur
                                     }
                                 }
                                 saveErrorNotice = if (hadWriteError) {
@@ -331,45 +380,281 @@ class MainActivity : ComponentActivity() {
                     isInitializing = isInitializing,
                     hasFolder = folderUri != null,
                     folderName = folderName,
+                    rootUri = rootDocUri,
                     folderNotice = folderNotice,
+                    workspaceFolders = workspaceFolders,
                     workspaceFiles = workspaceFiles,
+                    expandedFolderUris = expandedFolderUris,
                     tabs = tabs,
                     activeTab = activeTab,
                     preferences = privateState.preferences,
                     isSaving = isSaving,
                     saveErrorNotice = saveErrorNotice,
+                    statusNotice = statusNotice,
                     onSelectFolder = { folderPickerLauncher.launch(folderUri) },
                     onRefreshFolder = { refreshFolderAndSyncExternal() },
-                    onCreateFileInFolder = { preferredName ->
+                    onToggleFolderExpanded = { dirUriStr ->
+                        val nextExpanded = if (expandedFolderUris.contains(dirUriStr)) {
+                            expandedFolderUris - dirUriStr
+                        } else {
+                            expandedFolderUris + dirUriStr
+                        }
+                        expandedFolderUris = nextExpanded
+                        syncFolderSessionCache(folderUri, tabs, activeTabId, nextExpanded)
+                    },
+                    onCreateFileInFolder = { preferredName, targetParentUri ->
                         val tree = folderUri ?: return@SvgEditorScreen
                         ioScope.launch {
                             val created = workspace.createUniqueSvgFile(
                                 treeUri = tree,
                                 preferredName = preferredName,
-                                initialContent = SvgTemplates.STARTER_TEMPLATE
+                                initialContent = SvgTemplates.STARTER_TEMPLATE,
+                                targetParentUri = targetParentUri
                             )
-                            val refreshed = workspace.listSvgFiles(tree)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
                             withContext(Dispatchers.Main) {
                                 if (refreshed == null) {
                                     handleRevokedFolder("La carpeta dejó de estar disponible.")
                                     return@withContext
                                 }
-                                workspaceFiles = refreshed
+                                applySnapshot(refreshed)
                                 if (created != null) {
+                                    val nextExpanded = if (targetParentUri != null && targetParentUri != refreshed.rootUri) {
+                                        expandedFolderUris + targetParentUri.toString()
+                                    } else {
+                                        expandedFolderUris
+                                    }
+                                    expandedFolderUris = nextExpanded
                                     val newTab = SvgTabDocument(
                                         title = created.name,
+                                        relativePath = created.relativePath,
                                         fileUri = created.documentUri,
                                         textFieldValue = TextFieldValue(
                                             SvgTemplates.STARTER_TEMPLATE,
                                             TextRange(0)
                                         ),
-                                        lastSavedText = SvgTemplates.STARTER_TEMPLATE
+                                        lastSavedText = SvgTemplates.STARTER_TEMPLATE,
+                                        lastKnownDiskModified = created.lastModified
                                     )
                                     val nextTabs = tabs + newTab
                                     tabs = nextTabs
                                     activeTabId = newTab.id
-                                    syncFolderSessionCache(tree, nextTabs, newTab.id)
+                                    syncFolderSessionCache(tree, nextTabs, newTab.id, nextExpanded)
                                 }
+                            }
+                        }
+                    },
+                    onCreateSubfolder = { name, parentUri ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        ioScope.launch {
+                            val created = workspace.createSubfolder(
+                                treeUri = tree,
+                                preferredName = name,
+                                parentDocUri = parentUri
+                            )
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            withContext(Dispatchers.Main) {
+                                if (refreshed == null) {
+                                    handleRevokedFolder("La carpeta dejó de estar disponible.")
+                                    return@withContext
+                                }
+                                applySnapshot(refreshed)
+                                if (created != null) {
+                                    val nextExpanded = buildSet {
+                                        addAll(expandedFolderUris)
+                                        if (parentUri != null && parentUri != refreshed.rootUri) {
+                                            add(parentUri.toString())
+                                        }
+                                        add(created.documentUri.toString())
+                                    }
+                                    expandedFolderUris = nextExpanded
+                                    syncFolderSessionCache(tree, tabs, activeTabId, nextExpanded)
+                                    statusNotice = "Subcarpeta creada: ${created.name}"
+                                }
+                            }
+                        }
+                    },
+                    onRenameItem = { targetUri, newName, isDirectory ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        val oldRelPathByTabId = tabs.associate { it.id to it.relativePath }
+                        val oldFolderRelPath = workspaceFolders
+                            .firstOrNull { it.documentUri == targetUri }?.relativePath
+                        ioScope.launch {
+                            val renamedUri = workspace.renameDocument(targetUri, newName, isDirectory)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            withContext(Dispatchers.Main) {
+                                if (refreshed == null) {
+                                    handleRevokedFolder("La carpeta dejó de estar disponible.")
+                                    return@withContext
+                                }
+                                applySnapshot(refreshed)
+                                if (renamedUri == null) {
+                                    statusNotice = "No se pudo renombrar el elemento"
+                                    return@withContext
+                                }
+                                val filesByUri = refreshed.files.associateBy { it.documentUri.toString() }
+                                val filesByRelPath = refreshed.files.associateBy { it.relativePath }
+                                val sanitizedFolderName = newName.trim().replace('/', '_')
+                                val newFolderRelPath = if (oldFolderRelPath != null) {
+                                    val prefix = oldFolderRelPath.substringBeforeLast('/', "")
+                                    if (prefix.isEmpty()) sanitizedFolderName else "$prefix/$sanitizedFolderName"
+                                } else {
+                                    null
+                                }
+
+                                val nextTabs = tabs.map { tab ->
+                                    if (!isDirectory && tab.fileUri == targetUri) {
+                                        val entry = filesByUri[renamedUri.toString()]
+                                        tab.copy(
+                                            fileUri = renamedUri,
+                                            title = entry?.name ?: tab.title,
+                                            relativePath = entry?.relativePath ?: tab.relativePath
+                                        )
+                                    } else if (isDirectory && oldFolderRelPath != null && newFolderRelPath != null) {
+                                        val oldRel = oldRelPathByTabId[tab.id] ?: tab.relativePath
+                                        val remappedRel = if (oldRel.startsWith("$oldFolderRelPath/")) {
+                                            newFolderRelPath + oldRel.removePrefix(oldFolderRelPath)
+                                        } else {
+                                            oldRel
+                                        }
+                                        val entry = filesByRelPath[remappedRel]
+                                            ?: tab.fileUri?.toString()?.let { filesByUri[it] }
+                                        if (entry != null) {
+                                            tab.copy(
+                                                fileUri = entry.documentUri,
+                                                title = entry.name,
+                                                relativePath = entry.relativePath
+                                            )
+                                        } else {
+                                            tab
+                                        }
+                                    } else {
+                                        tab
+                                    }
+                                }
+                                tabs = nextTabs
+                                syncFolderSessionCache(tree, nextTabs, activeTabId)
+                                statusNotice = "Elemento renombrado"
+                            }
+                        }
+                    },
+                    onDuplicateFile = { sourceFile ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        ioScope.launch {
+                            val copied = workspace.duplicateSvgFile(tree, sourceFile)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            withContext(Dispatchers.Main) {
+                                if (refreshed == null) {
+                                    handleRevokedFolder("La carpeta dejó de estar disponible.")
+                                    return@withContext
+                                }
+                                applySnapshot(refreshed)
+                                if (copied != null) {
+                                    statusNotice = "Duplicado como ${copied.name}"
+                                }
+                            }
+                        }
+                    },
+                    onMoveItem = { sourceUri, sourceParentUri, targetParentUri, displayName, isDirectory ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        val oldFolderRelPath = workspaceFolders
+                            .firstOrNull { it.documentUri == sourceUri }?.relativePath
+                        val targetFolderRelPath = workspaceFolders
+                            .firstOrNull { it.documentUri == targetParentUri }?.relativePath ?: ""
+                        ioScope.launch {
+                            val movedUri = workspace.moveDocument(
+                                treeUri = tree,
+                                sourceUri = sourceUri,
+                                sourceParentUri = sourceParentUri,
+                                targetParentUri = targetParentUri,
+                                displayName = displayName,
+                                isDirectory = isDirectory
+                            )
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            withContext(Dispatchers.Main) {
+                                if (refreshed == null) {
+                                    handleRevokedFolder("La carpeta dejó de estar disponible.")
+                                    return@withContext
+                                }
+                                applySnapshot(refreshed)
+                                if (movedUri == null) {
+                                    statusNotice = "Este almacenamiento no permite mover la carpeta"
+                                    return@withContext
+                                }
+                                val filesByUri = refreshed.files.associateBy { it.documentUri.toString() }
+                                val filesByRelPath = refreshed.files.associateBy { it.relativePath }
+                                val nextExpanded = if (targetParentUri != refreshed.rootUri) {
+                                    expandedFolderUris + targetParentUri.toString()
+                                } else {
+                                    expandedFolderUris
+                                }
+                                expandedFolderUris = nextExpanded
+
+                                val nextTabs = tabs.map { tab ->
+                                    if (!isDirectory && tab.fileUri == sourceUri) {
+                                        val entry = filesByUri[movedUri.toString()]
+                                        tab.copy(
+                                            fileUri = movedUri,
+                                            title = entry?.name ?: tab.title,
+                                            relativePath = entry?.relativePath ?: tab.relativePath
+                                        )
+                                    } else if (isDirectory && oldFolderRelPath != null) {
+                                        val folderBase = if (targetFolderRelPath.isEmpty()) {
+                                            displayName
+                                        } else {
+                                            "$targetFolderRelPath/$displayName"
+                                        }
+                                        val remappedRel = if (tab.relativePath.startsWith("$oldFolderRelPath/")) {
+                                            folderBase + tab.relativePath.removePrefix(oldFolderRelPath)
+                                        } else {
+                                            tab.relativePath
+                                        }
+                                        val entry = filesByRelPath[remappedRel]
+                                            ?: tab.fileUri?.toString()?.let { filesByUri[it] }
+                                        if (entry != null) {
+                                            tab.copy(
+                                                fileUri = entry.documentUri,
+                                                title = entry.name,
+                                                relativePath = entry.relativePath
+                                            )
+                                        } else {
+                                            tab
+                                        }
+                                    } else {
+                                        tab
+                                    }
+                                }
+                                tabs = nextTabs
+                                syncFolderSessionCache(tree, nextTabs, activeTabId, nextExpanded)
+                                statusNotice = "Elemento movido"
+                            }
+                        }
+                    },
+                    onDeleteItem = { targetUri, _ ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        ioScope.launch {
+                            val ok = workspace.deleteDocument(targetUri)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            withContext(Dispatchers.Main) {
+                                if (refreshed == null) {
+                                    handleRevokedFolder("La carpeta dejó de estar disponible.")
+                                    return@withContext
+                                }
+                                applySnapshot(refreshed)
+                                val survivingUris = refreshed.files.map { it.documentUri.toString() }.toSet()
+                                val remainingTabs = tabs.filter { tab ->
+                                    val u = tab.fileUri?.toString()
+                                    u != null && survivingUris.contains(u)
+                                }
+                                val nextActive = if (remainingTabs.any { it.id == activeTabId }) {
+                                    activeTabId
+                                } else {
+                                    remainingTabs.firstOrNull()?.id
+                                }
+                                tabs = remainingTabs
+                                activeTabId = nextActive
+                                syncFolderSessionCache(tree, remainingTabs, nextActive)
+                                statusNotice = if (ok) "Eliminado de la carpeta" else "No se pudo eliminar"
                             }
                         }
                     },
@@ -390,9 +675,11 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val opened = SvgTabDocument(
                                     title = file.name,
+                                    relativePath = file.relativePath,
                                     fileUri = file.documentUri,
                                     textFieldValue = TextFieldValue(content, TextRange(0)),
-                                    lastSavedText = content
+                                    lastSavedText = content,
+                                    lastKnownDiskModified = file.lastModified
                                 )
                                 val nextTabs = tabs + opened
                                 tabs = nextTabs
@@ -438,9 +725,9 @@ class MainActivity : ComponentActivity() {
                     onRefreshOnResume = {
                         refreshFolderAndSyncExternal()
                     },
-                    onCopyWholeSvg = {
-                        val text = activeTab?.textFieldValue?.text ?: return@SvgEditorScreen
+                    onCopyText = { text, notice ->
                         clipboard.setPrimaryClip(ClipData.newPlainText("SVG Code", text))
+                        statusNotice = notice
                     },
                     onUpdatePreferences = { nextPrefs: EditorPreferences ->
                         persistPrivateStateAsync(privateState.copy(preferences = nextPrefs))

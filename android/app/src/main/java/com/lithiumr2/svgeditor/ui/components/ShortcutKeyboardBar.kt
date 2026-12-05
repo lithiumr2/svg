@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -28,31 +29,37 @@ data class SvgShortcut(
     val cursorOffsetFromEnd: Int = 0
 )
 
-// Barra táctil inferior ordenada por frecuencia: símbolos de cierre, primitivas y atributos geométricos.
-val DEFAULT_SVG_SHORTCUTS = listOf(
-    SvgShortcut("Tab", "  "),
-    SvgShortcut("<", "<"),
-    SvgShortcut(">", ">"),
-    SvgShortcut("/>", "/>"),
-    SvgShortcut("/", "/"),
-    SvgShortcut("=", "="),
-    SvgShortcut("\"", "\""),
-    SvgShortcut("#", "#"),
-    SvgShortcut("<g>", "<g>\n  \n</g>", 5),
-    SvgShortcut("<rect />", "<rect x=\"\" y=\"\" width=\"\" height=\"\" />", 28),
-    SvgShortcut("<circle />", "<circle cx=\"\" cy=\"\" r=\"\" />", 16),
-    SvgShortcut("<path d=\"\" />", "<path d=\"\" />", 4),
-    SvgShortcut("cx=\"\"", "cx=\"\"", 1),
-    SvgShortcut("cy=\"\"", "cy=\"\"", 1),
-    SvgShortcut("r=\"\"", "r=\"\"", 1),
-    SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 19)
-)
+// Barra táctil inferior ordenada por frecuencia: Tab configurable (2/4 espacios), símbolos y primitivas.
+fun buildSvgShortcuts(tabWidth: Int): List<SvgShortcut> {
+    val spaces = " ".repeat(if (tabWidth == 4) 4 else 2)
+    return listOf(
+        SvgShortcut("Tab", spaces),
+        SvgShortcut("<", "<"),
+        SvgShortcut(">", ">"),
+        SvgShortcut("/>", "/>"),
+        SvgShortcut("/", "/"),
+        SvgShortcut("=", "="),
+        SvgShortcut("\"", "\""),
+        SvgShortcut("#", "#"),
+        SvgShortcut("<g>", "<g>\n$spaces\n</g>", 5),
+        SvgShortcut("<rect />", "<rect x=\"\" y=\"\" width=\"\" height=\"\" />", 28),
+        SvgShortcut("<circle />", "<circle cx=\"\" cy=\"\" r=\"\" />", 16),
+        SvgShortcut("<path d=\"\" />", "<path d=\"\" />", 4),
+        SvgShortcut("cx=\"\"", "cx=\"\"", 1),
+        SvgShortcut("cy=\"\"", "cy=\"\"", 1),
+        SvgShortcut("r=\"\"", "r=\"\"", 1),
+        SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 19)
+    )
+}
 
 @Composable
 fun ShortcutKeyboardBar(
+    tabWidth: Int,
     onInsert: (SvgShortcut) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val shortcuts = remember(tabWidth) { buildSvgShortcuts(tabWidth) }
+
     HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
     LazyRow(
         modifier = modifier
@@ -63,7 +70,7 @@ fun ShortcutKeyboardBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(DEFAULT_SVG_SHORTCUTS) { shortcut ->
+        items(shortcuts) { shortcut ->
             Box(
                 modifier = Modifier
                     .height(34.dp)

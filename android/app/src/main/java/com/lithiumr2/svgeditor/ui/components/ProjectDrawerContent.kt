@@ -1,5 +1,6 @@
 package com.lithiumr2.svgeditor.ui.components
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,14 +12,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -36,31 +42,102 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
-// Cajón lateral de la carpeta seleccionada: lista exclusivamente los .svg del directorio SAF,
-// permite crear nuevos archivos dentro de esa carpeta, recargar o cambiar de carpeta base.
+private sealed interface TreeRowItem {
+    val key: String
+
+    data class FolderRow(
+        val folder: WorkspaceFolderNode,
+        val isExpanded: Boolean
+    ) : TreeRowItem {
+        override val key: String = "dir:${folder.documentUri}"
+    }
+
+    data class FileRow(
+        val file: WorkspaceSvgFile
+    ) : TreeRowItem {
+        override val key: String = "file:${file.documentUri}"
+    }
+}
+
+private sealed interface DrawerModalState {
+    data class CreateFile(val targetParentUri: Uri?, val targetLabel: String) : DrawerModalState
+    data class CreateFolder(val targetParentUri: Uri?, val targetLabel: String) : DrawerModalState
+    data class RenameItem(
+        val targetUri: Uri,
+        val currentName: String,
+        val isDirectory: Boolean
+    ) : DrawerModalState
+    data class MoveItem(
+        val sourceUri: Uri,
+        val sourceParentUri: Uri,
+        val displayName: String,
+        val relativePath: String,
+        val isDirectory: Boolean
+    ) : DrawerModalState
+    data class ConfirmDelete(
+        val targetUri: Uri,
+        val displayName: String,
+        val isDirectory: Boolean
+    ) : DrawerModalState
+}
+
+// Cajón jerárquico de la carpeta vinculada por SAF: muestra árbol de subcarpetas expandibles,
+// buscador rápido por nombre/ruta y menú contextual (⋮) para crear, renombrar, duplicar, mover o eliminar.
 @Composable
 fun ProjectDrawerContent(
     folderName: String?,
+    rootUri: Uri?,
+    folders: List<WorkspaceFolderNode>,
     files: List<WorkspaceSvgFile>,
+    expandedFolderUris: Set<String>,
     activeUriString: String?,
+    onToggleFolderExpanded: (String) -> Unit,
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
-    onCreateFileInFolder: (String) -> Unit,
-    onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit
+    onCreateFileInFolder: (preferredName: String, targetParentUri: Uri?) -> Unit,
+    onCreateSubfolder: (name: String, parentUri: Uri?) -> Unit,
+    onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit,
+    onRenameItem: (targetUri: Uri, newName: String, isDirectory: Boolean) -> Unit,
+    onDuplicateFile: (WorkspaceSvgFile) -> Unit,
+    onMoveItem: (
+        sourceUri: Uri,
+        sourceParentUri: Uri,
+        targetParentUri: Uri,
+        displayName: String,
+        isDirectory: Boolean
+    ) -> Unit,
+    onDeleteItem: (targetUri: Uri, isDirectory: Boolean) -> Unit
 ) {
-    var creatingFile by remember { mutableStateOf(false) }
-    var newFileName by remember { mutableStateOf("icon.svg") }
+    var searchQuery by remember { mutableStateOf("") }
+    var modalState by remember { mutableStateOf<DrawerModalState?>(null) }
+
+    val visibleRows = remember(rootUri, folders, files, expandedFolderUris, searchQuery) {
+        if (rootUri == null) {
+            emptyList()
+        } else {
+            buildVisibleTreeRows(
+                rootUri = rootUri,
+                folders = folders,
+                files = files,
+                expandedFolderUris = expandedFolderUris,
+                query = searchQuery.trim()
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
-            .width(280.dp)
+            .width(300.dp)
             .fillMaxHeight()
             .background(GrayPalette.BgSurface)
             .systemBarsPadding()
     ) {
+        // Cabecera de carpeta raíz
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -82,13 +159,13 @@ fun ProjectDrawerContent(
             if (folderName != null) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
+                        .size(34.dp)
                         .clickable(onClick = onRefreshFolder),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = EditorIcons.Refresh,
-                        contentDescription = "Recargar carpeta",
+                        contentDescription = "Recargar árbol",
                         tint = GrayPalette.TextSecondary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -97,6 +174,7 @@ fun ProjectDrawerContent(
         }
         HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
 
+        // Acciones rápidas en raíz: + SVG, + Carpeta, Cambiar carpeta
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -105,65 +183,95 @@ fun ProjectDrawerContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             DrawerActionButton(
-                label = "Nuevo .svg",
+                label = "+ .svg",
                 modifier = Modifier.weight(1f),
-                onClick = { creatingFile = !creatingFile }
+                onClick = {
+                    modalState = DrawerModalState.CreateFile(
+                        targetParentUri = rootUri,
+                        targetLabel = folderName ?: "Raíz"
+                    )
+                }
             )
             DrawerActionButton(
-                label = "Cambiar carpeta",
+                label = "+ Carpeta",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    modalState = DrawerModalState.CreateFolder(
+                        targetParentUri = rootUri,
+                        targetLabel = folderName ?: "Raíz"
+                    )
+                }
+            )
+            DrawerActionButton(
+                label = "Cambiar",
                 modifier = Modifier.weight(1f),
                 onClick = onSelectFolder
             )
         }
         HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
 
-        if (creatingFile) {
+        // Filtro rápido por nombre o subcarpeta
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgRoot)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(GrayPalette.BgElevated)
-                    .padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .background(GrayPalette.BgSurface, RoundedCornerShape(3.dp))
+                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicTextField(
-                    value = newFileName,
-                    onValueChange = { newFileName = it },
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        color = GrayPalette.TextPrimary,
+                Icon(
+                    imageVector = EditorIcons.Search,
+                    contentDescription = null,
+                    tint = GrayPalette.TextMuted,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Filtrar .svg o subcarpeta…",
+                            color = GrayPalette.TextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = GrayPalette.TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp
+                        ),
+                        cursorBrush = SolidColor(GrayPalette.TextBright),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    Text(
+                        text = "×",
+                        color = GrayPalette.TextSecondary,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
-                    ),
-                    cursorBrush = SolidColor(GrayPalette.TextBright),
-                    modifier = Modifier
-                        .weight(1f)
-                        .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
-                        .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                )
-                Text(
-                    text = "Crear",
-                    color = GrayPalette.BgRoot,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .background(GrayPalette.TextPrimary, RoundedCornerShape(3.dp))
-                        .clickable {
-                            val trimmed = newFileName.trim()
-                            if (trimmed.isNotEmpty()) {
-                                onCreateFileInFolder(trimmed)
-                                creatingFile = false
-                                newFileName = "icon.svg"
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clickable { searchQuery = "" }
+                            .padding(horizontal = 4.dp)
+                    )
+                }
             }
-            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
         }
+        HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
 
-        if (files.isEmpty()) {
+        if (visibleRows.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -171,7 +279,11 @@ fun ProjectDrawerContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Sin archivos .svg en esta carpeta",
+                    text = if (searchQuery.isNotBlank()) {
+                        "Sin coincidencias para \"$searchQuery\""
+                    } else {
+                        "Sin archivos .svg en esta carpeta"
+                    },
                     color = GrayPalette.TextMuted,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp
@@ -179,38 +291,605 @@ fun ProjectDrawerContent(
             }
         } else {
             LazyColumn(modifier = Modifier.weight(1f)) {
-                items(files, key = { it.documentUri.toString() }) { file ->
-                    val isActive = file.documentUri.toString() == activeUriString
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (isActive) GrayPalette.BgHover else GrayPalette.BgSurface)
-                            .clickable { onOpenWorkspaceFile(file) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = file.name,
-                            color = if (isActive) GrayPalette.TextBright else GrayPalette.TextPrimary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                items(visibleRows, key = { it.key }) { row ->
+                    when (row) {
+                        is TreeRowItem.FolderRow -> FolderTreeRow(
+                            folder = row.folder,
+                            isExpanded = row.isExpanded,
+                            onToggle = { onToggleFolderExpanded(row.folder.documentUri.toString()) },
+                            onNewFileHere = {
+                                modalState = DrawerModalState.CreateFile(
+                                    targetParentUri = row.folder.documentUri,
+                                    targetLabel = row.folder.relativePath
+                                )
+                            },
+                            onNewSubfolderHere = {
+                                modalState = DrawerModalState.CreateFolder(
+                                    targetParentUri = row.folder.documentUri,
+                                    targetLabel = row.folder.relativePath
+                                )
+                            },
+                            onRename = {
+                                modalState = DrawerModalState.RenameItem(
+                                    targetUri = row.folder.documentUri,
+                                    currentName = row.folder.name,
+                                    isDirectory = true
+                                )
+                            },
+                            onMove = {
+                                val parentUri = row.folder.parentUri ?: rootUri ?: return@FolderTreeRow
+                                modalState = DrawerModalState.MoveItem(
+                                    sourceUri = row.folder.documentUri,
+                                    sourceParentUri = parentUri,
+                                    displayName = row.folder.name,
+                                    relativePath = row.folder.relativePath,
+                                    isDirectory = true
+                                )
+                            },
+                            onDelete = {
+                                modalState = DrawerModalState.ConfirmDelete(
+                                    targetUri = row.folder.documentUri,
+                                    displayName = row.folder.relativePath,
+                                    isDirectory = true
+                                )
+                            }
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "${file.sizeBytes}B",
-                            color = GrayPalette.TextMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp
+
+                        is TreeRowItem.FileRow -> FileTreeRow(
+                            file = row.file,
+                            isActive = row.file.documentUri.toString() == activeUriString,
+                            onOpen = { onOpenWorkspaceFile(row.file) },
+                            onRename = {
+                                modalState = DrawerModalState.RenameItem(
+                                    targetUri = row.file.documentUri,
+                                    currentName = row.file.name,
+                                    isDirectory = false
+                                )
+                            },
+                            onDuplicate = { onDuplicateFile(row.file) },
+                            onMove = {
+                                modalState = DrawerModalState.MoveItem(
+                                    sourceUri = row.file.documentUri,
+                                    sourceParentUri = row.file.parentUri,
+                                    displayName = row.file.name,
+                                    relativePath = row.file.relativePath,
+                                    isDirectory = false
+                                )
+                            },
+                            onDelete = {
+                                modalState = DrawerModalState.ConfirmDelete(
+                                    targetUri = row.file.documentUri,
+                                    displayName = row.file.relativePath,
+                                    isDirectory = false
+                                )
+                            }
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
                 }
             }
         }
+    }
+
+    when (val modal = modalState) {
+        is DrawerModalState.CreateFile -> {
+            NamePromptDialog(
+                title = "Nuevo archivo .svg",
+                subtitle = "Destino: ${modal.targetLabel}",
+                initialValue = "icon.svg",
+                confirmLabel = "Crear",
+                onConfirm = { name ->
+                    onCreateFileInFolder(name, modal.targetParentUri)
+                    modalState = null
+                },
+                onDismiss = { modalState = null }
+            )
+        }
+
+        is DrawerModalState.CreateFolder -> {
+            NamePromptDialog(
+                title = "Nueva subcarpeta",
+                subtitle = "Dentro de: ${modal.targetLabel}",
+                initialValue = "iconos",
+                confirmLabel = "Crear",
+                onConfirm = { name ->
+                    onCreateSubfolder(name, modal.targetParentUri)
+                    modalState = null
+                },
+                onDismiss = { modalState = null }
+            )
+        }
+
+        is DrawerModalState.RenameItem -> {
+            NamePromptDialog(
+                title = if (modal.isDirectory) "Renombrar carpeta" else "Renombrar archivo",
+                subtitle = "Nombre actual: ${modal.currentName}",
+                initialValue = modal.currentName,
+                confirmLabel = "Renombrar",
+                onConfirm = { name ->
+                    onRenameItem(modal.targetUri, name, modal.isDirectory)
+                    modalState = null
+                },
+                onDismiss = { modalState = null }
+            )
+        }
+
+        is DrawerModalState.MoveItem -> {
+            if (rootUri != null) {
+                MoveTargetDialog(
+                    itemName = modal.displayName,
+                    sourceUri = modal.sourceUri,
+                    sourceParentUri = modal.sourceParentUri,
+                    sourceRelPath = modal.relativePath,
+                    isDirectory = modal.isDirectory,
+                    rootUri = rootUri,
+                    rootName = folderName ?: "Raíz",
+                    folders = folders,
+                    onPickDestination = { targetParentUri ->
+                        onMoveItem(
+                            modal.sourceUri,
+                            modal.sourceParentUri,
+                            targetParentUri,
+                            modal.displayName,
+                            modal.isDirectory
+                        )
+                        modalState = null
+                    },
+                    onDismiss = { modalState = null }
+                )
+            }
+        }
+
+        is DrawerModalState.ConfirmDelete -> {
+            ConfirmDeleteDialog(
+                displayName = modal.displayName,
+                isDirectory = modal.isDirectory,
+                onConfirm = {
+                    onDeleteItem(modal.targetUri, modal.isDirectory)
+                    modalState = null
+                },
+                onDismiss = { modalState = null }
+            )
+        }
+
+        null -> Unit
+    }
+}
+
+@Composable
+private fun FolderTreeRow(
+    folder: WorkspaceFolderNode,
+    isExpanded: Boolean,
+    onToggle: () -> Unit,
+    onNewFileHere: () -> Unit,
+    onNewSubfolderHere: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(GrayPalette.BgRoot.copy(alpha = 0.6f))
+            .clickable(onClick = onToggle)
+            .padding(
+                start = (8 + folder.depth * 14).dp,
+                end = 4.dp,
+                top = 6.dp,
+                bottom = 6.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (isExpanded) EditorIcons.ChevronDown else EditorIcons.ChevronRight,
+            contentDescription = null,
+            tint = GrayPalette.TextSecondary,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(modifier = Modifier.width(4.dp))
+        Icon(
+            imageVector = EditorIcons.FolderNode,
+            contentDescription = null,
+            tint = GrayPalette.TextPrimary,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = folder.name,
+            color = GrayPalette.TextPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = EditorIcons.MoreVert,
+                    contentDescription = "Acciones de carpeta",
+                    tint = GrayPalette.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            GrayDropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false }
+            ) {
+                GrayMenuItem("Nuevo .svg aquí") { menuOpen = false; onNewFileHere() }
+                GrayMenuItem("Nueva subcarpeta") { menuOpen = false; onNewSubfolderHere() }
+                GrayMenuItem("Renombrar") { menuOpen = false; onRename() }
+                GrayMenuItem("Mover a…") { menuOpen = false; onMove() }
+                GrayMenuItem("Eliminar") { menuOpen = false; onDelete() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileTreeRow(
+    file: WorkspaceSvgFile,
+    isActive: Boolean,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDuplicate: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (isActive) GrayPalette.BgHover else GrayPalette.BgSurface)
+            .clickable(onClick = onOpen)
+            .padding(
+                start = (24 + file.depth * 14).dp,
+                end = 4.dp,
+                top = 6.dp,
+                bottom = 6.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = file.name,
+            color = if (isActive) GrayPalette.TextBright else GrayPalette.TextPrimary,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = formatCompactSize(file.sizeBytes),
+            color = GrayPalette.TextMuted,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp
+        )
+        Box {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clickable { menuOpen = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = EditorIcons.MoreVert,
+                    contentDescription = "Acciones de archivo",
+                    tint = GrayPalette.TextSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            GrayDropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false }
+            ) {
+                GrayMenuItem("Abrir") { menuOpen = false; onOpen() }
+                GrayMenuItem("Renombrar") { menuOpen = false; onRename() }
+                GrayMenuItem("Duplicar") { menuOpen = false; onDuplicate() }
+                GrayMenuItem("Mover a…") { menuOpen = false; onMove() }
+                GrayMenuItem("Eliminar") { menuOpen = false; onDelete() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GrayDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        modifier = Modifier
+            .background(GrayPalette.BgElevated)
+            .border(1.dp, GrayPalette.Border)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun GrayMenuItem(
+    label: String,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = label,
+                color = GrayPalette.TextPrimary,
+                fontSize = 12.sp
+            )
+        },
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun NamePromptDialog(
+    title: String,
+    subtitle: String,
+    initialValue: String,
+    confirmLabel: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var value by remember(initialValue) { mutableStateOf(initialValue) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgSurface, RoundedCornerShape(4.dp))
+                .border(1.dp, GrayPalette.Border, RoundedCornerShape(4.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                color = GrayPalette.TextBright,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                color = GrayPalette.TextMuted,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            BasicTextField(
+                value = value,
+                onValueChange = { value = it },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = GrayPalette.TextBright,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.5.sp
+                ),
+                cursorBrush = SolidColor(GrayPalette.TextBright),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DialogButton(
+                    label = "Cancelar",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
+                DialogButton(
+                    label = confirmLabel,
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val trimmed = value.trim()
+                        if (trimmed.isNotEmpty()) onConfirm(trimmed)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoveTargetDialog(
+    itemName: String,
+    sourceUri: Uri,
+    sourceParentUri: Uri,
+    sourceRelPath: String,
+    isDirectory: Boolean,
+    rootUri: Uri,
+    rootName: String,
+    folders: List<WorkspaceFolderNode>,
+    onPickDestination: (Uri) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val destinations = remember(folders, sourceUri, sourceParentUri, sourceRelPath, isDirectory, rootUri) {
+        val list = ArrayList<Pair<Uri, String>>()
+        if (sourceParentUri != rootUri) {
+            list.add(rootUri to "/ (Raíz · $rootName)")
+        }
+        folders.forEach { folder ->
+            val sameFolder = folder.documentUri == sourceUri || folder.documentUri == sourceParentUri
+            val isChildOfSource = isDirectory && folder.relativePath.startsWith("$sourceRelPath/")
+            if (!sameFolder && !isChildOfSource) {
+                list.add(folder.documentUri to folder.relativePath)
+            }
+        }
+        list
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgSurface, RoundedCornerShape(4.dp))
+                .border(1.dp, GrayPalette.Border, RoundedCornerShape(4.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Mover «$itemName»",
+                color = GrayPalette.TextBright,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (destinations.isEmpty()) {
+                Text(
+                    text = "No hay otras subcarpetas disponibles.",
+                    color = GrayPalette.TextMuted,
+                    fontSize = 12.sp
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    destinations.forEach { (uri, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                                .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                                .clickable { onPickDestination(uri) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = EditorIcons.FolderNode,
+                                contentDescription = null,
+                                tint = GrayPalette.TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = label,
+                                color = GrayPalette.TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            DialogButton(
+                label = "Cancelar",
+                primary = false,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onDismiss
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConfirmDeleteDialog(
+    displayName: String,
+    isDirectory: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgSurface, RoundedCornerShape(4.dp))
+                .border(1.dp, GrayPalette.Border, RoundedCornerShape(4.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (isDirectory) "Eliminar subcarpeta" else "Eliminar archivo",
+                color = GrayPalette.TextBright,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = if (isDirectory) {
+                    "Se eliminará «$displayName» y todo su contenido de la carpeta en el dispositivo."
+                } else {
+                    "Se eliminará permanentemente «$displayName» de la carpeta seleccionada."
+                },
+                color = GrayPalette.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DialogButton(
+                    label = "Cancelar",
+                    primary = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss
+                )
+                DialogButton(
+                    label = "Eliminar",
+                    primary = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = onConfirm
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DialogButton(
+    label: String,
+    primary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .background(
+                if (primary) GrayPalette.TextPrimary else GrayPalette.BgElevated,
+                RoundedCornerShape(3.dp)
+            )
+            .border(
+                1.dp,
+                if (primary) GrayPalette.TextPrimary else GrayPalette.Border,
+                RoundedCornerShape(3.dp)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (primary) GrayPalette.BgRoot else GrayPalette.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -225,7 +904,7 @@ private fun DrawerActionButton(
             .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
             .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 6.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -236,5 +915,84 @@ private fun DrawerActionButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+// Construye la lista visible en orden jerárquico. Si hay filtro de búsqueda, expande
+// automáticamente las subcarpetas que contienen coincidencias por nombre o ruta relativa.
+private fun buildVisibleTreeRows(
+    rootUri: Uri,
+    folders: List<WorkspaceFolderNode>,
+    files: List<WorkspaceSvgFile>,
+    expandedFolderUris: Set<String>,
+    query: String
+): List<TreeRowItem> {
+    val foldersByParent = folders.groupBy { it.parentUri ?: rootUri }
+    val filesByParent = files.groupBy { it.parentUri }
+
+    val matchingFileParents = if (query.isEmpty()) {
+        emptySet()
+    } else {
+        val matchingAncestors = HashSet<String>()
+        val lowerQ = query.lowercase()
+        val folderByRelPath = folders.associateBy { it.relativePath }
+        files.filter {
+            it.name.lowercase().contains(lowerQ) || it.relativePath.lowercase().contains(lowerQ)
+        }.forEach { file ->
+            var path = file.relativePath.substringBeforeLast('/', "")
+            while (path.isNotEmpty()) {
+                folderByRelPath[path]?.let { matchingAncestors.add(it.documentUri.toString()) }
+                path = path.substringBeforeLast('/', "")
+            }
+        }
+        folders.filter { it.name.lowercase().contains(lowerQ) }.forEach { f ->
+            var path = f.relativePath
+            while (path.isNotEmpty()) {
+                folderByRelPath[path]?.let { matchingAncestors.add(it.documentUri.toString()) }
+                path = path.substringBeforeLast('/', "")
+            }
+        }
+        matchingAncestors
+    }
+
+    val out = ArrayList<TreeRowItem>()
+    val lowerQ = query.lowercase()
+
+    fun appendChildren(parentUri: Uri) {
+        val childDirs = foldersByParent[parentUri].orEmpty()
+        for (dir in childDirs) {
+            val dirUriStr = dir.documentUri.toString()
+            val matchesFilter = query.isEmpty() ||
+                matchingFileParents.contains(dirUriStr) ||
+                dir.name.lowercase().contains(lowerQ)
+            if (!matchesFilter) continue
+
+            val expanded = if (query.isNotEmpty()) true else expandedFolderUris.contains(dirUriStr)
+            out.add(TreeRowItem.FolderRow(dir, expanded))
+            if (expanded) {
+                appendChildren(dir.documentUri)
+            }
+        }
+
+        val childFiles = filesByParent[parentUri].orEmpty()
+        for (file in childFiles) {
+            if (query.isEmpty() ||
+                file.name.lowercase().contains(lowerQ) ||
+                file.relativePath.lowercase().contains(lowerQ)
+            ) {
+                out.add(TreeRowItem.FileRow(file))
+            }
+        }
+    }
+
+    appendChildren(rootUri)
+    return out
+}
+
+private fun formatCompactSize(bytes: Long): String {
+    return if (bytes >= 1024L) {
+        "${((bytes * 10L) / 1024L) / 10f}KB"
+    } else {
+        "${bytes}B"
     }
 }

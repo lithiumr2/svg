@@ -9,8 +9,8 @@
 
 namespace {
 
-// RAII para garantizar la liberación de la cadena UTF-8 obtenida desde JNI
-// incluso si ocurre un retorno anticipado.
+// RAII en C++: adquiere la cadena UTF-8 desde la JVM al construir el objeto
+// y garantiza ReleaseStringUTFChars en el destructor aunque haya retornos anticipados.
 struct JniUtf8Guard {
     JNIEnv* env;
     jstring jstr;
@@ -640,9 +640,12 @@ std::vector<XmlToken> tokenizeXml(const std::string& xml) {
     return tokens;
 }
 
-std::string formatSvgNative(const std::string& xml, bool minify) {
+// Formateador XML/SVG en C++ con ancho de sangría configurable (2 o 4 espacios).
+std::string formatSvgNative(const std::string& xml, bool minify, int indentWidth) {
     std::vector<XmlToken> tokens = tokenizeXml(xml);
     if (tokens.empty()) return xml;
+
+    const int safeIndent = (indentWidth == 4) ? 4 : 2;
 
     if (minify) {
         std::string out;
@@ -667,7 +670,7 @@ std::string formatSvgNative(const std::string& xml, bool minify) {
     int indent = 0;
 
     auto appendIndent = [&](int level) {
-        for (int s = 0; s < level * 2; ++s) out += ' ';
+        for (int s = 0; s < level * safeIndent; ++s) out += ' ';
     };
 
     for (size_t idx = 0; idx < tokens.size(); ++idx) {
@@ -702,10 +705,64 @@ std::string formatSvgNative(const std::string& xml, bool minify) {
     return out;
 }
 
+// Genera una copia limpia del SVG eliminando comentarios (incluidos #region/#endregion)
+// y normalizando la indentación sin modificar el buffer editable del usuario.
+std::string cleanSvgCopyNative(const std::string& xml, int indentWidth) {
+    std::vector<XmlToken> allTokens = tokenizeXml(xml);
+    std::vector<XmlToken> cleanTokens;
+    cleanTokens.reserve(allTokens.size());
+
+    for (const XmlToken& tok : allTokens) {
+        if (tok.kind == TokenKind::Comment) continue;
+        cleanTokens.push_back(tok);
+    }
+    if (cleanTokens.empty()) return "";
+
+    const int safeIndent = (indentWidth == 4) ? 4 : 2;
+    std::string out;
+    out.reserve(xml.size());
+    int indent = 0;
+
+    auto appendIndent = [&](int level) {
+        for (int s = 0; s < level * safeIndent; ++s) out += ' ';
+    };
+
+    for (size_t idx = 0; idx < cleanTokens.size(); ++idx) {
+        const XmlToken& tok = cleanTokens[idx];
+        if (tok.kind == TokenKind::CloseTag) {
+            indent = std::max(0, indent - 1);
+            appendIndent(indent);
+            out += tok.raw;
+            if (idx + 1 < cleanTokens.size()) out += '\n';
+        } else if (tok.kind == TokenKind::OpenTag) {
+            if (idx + 2 < cleanTokens.size() &&
+                cleanTokens[idx + 1].kind == TokenKind::Text &&
+                cleanTokens[idx + 2].kind == TokenKind::CloseTag) {
+                appendIndent(indent);
+                out += tok.raw;
+                out += cleanTokens[idx + 1].raw;
+                out += cleanTokens[idx + 2].raw;
+                idx += 2;
+                if (idx + 1 < cleanTokens.size()) out += '\n';
+            } else {
+                appendIndent(indent);
+                out += tok.raw;
+                ++indent;
+                if (idx + 1 < cleanTokens.size()) out += '\n';
+            }
+        } else {
+            appendIndent(indent);
+            out += tok.raw;
+            if (idx + 1 < cleanTokens.size()) out += '\n';
+        }
+    }
+    return out;
+}
+
 } // namespace
 
-// Puntos de entrada JNI: JniUtf8Guard libera las cadenas UTF-8 de la JVM al salir del ámbito
-// y NewStringUTF devuelve la respuesta serializada en JSON sin retener punteros nativos.
+// Puntos de entrada JNI: JniUtf8Guard libera la cadena UTF-8 de la JVM al salir del ámbito
+// y NewStringUTF copia el resultado de C++ hacia un jstring administrado por Android Runtime.
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeAnalyzeSvg(
     JNIEnv* env,
@@ -725,6 +782,31 @@ Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeFormatSvg(
     jboolean minify
 ) {
     JniUtf8Guard guard(env, svgCode);
-    std::string formatted = formatSvgNative(guard.str(), minify == JNI_TRUE);
+    std::string formatted = formatSvgNative(guard.str(), minify == JNI_TRUE, 2);
     return env->NewStringUTF(formatted.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeFormatSvgWithIndent(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring svgCode,
+    jboolean minify,
+    jint indentWidth
+) {
+    JniUtf8Guard guard(env, svgCode);
+    std::string formatted = formatSvgNative(guard.str(), minify == JNI_TRUE, static_cast<int>(indentWidth));
+    return env->NewStringUTF(formatted.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeCleanSvgCopy(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring svgCode,
+    jint indentWidth
+) {
+    JniUtf8Guard guard(env, svgCode);
+    std::string cleaned = cleanSvgCopyNative(guard.str(), static_cast<int>(indentWidth));
+    return env->NewStringUTF(cleaned.c_str());
 }

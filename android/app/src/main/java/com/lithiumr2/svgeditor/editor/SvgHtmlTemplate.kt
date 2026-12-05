@@ -15,7 +15,7 @@ enum class CanvasBackground(val id: String, val label: String) {
 object SvgHtmlTemplate {
 
     // Plantilla HTML5 única residente en memoria: garantiza namespace SVG,
-    // fondo transparente por defecto y alineación exacta entre el SVG y la rejilla viewBox.
+    // fondo transparente por defecto y rejilla configurable en unidades del viewBox + ejes (0,0).
     fun buildShellHtml(): String = """
 <!doctype html>
 <html>
@@ -134,47 +134,73 @@ object SvgHtmlTemplate {
       wrap.style.height = Math.round(h) + 'px';
     }
 
-    // Dibuja la cuadrícula alineada al origen (minX, minY) y tamaño (vw, vh) del viewBox,
-    // incluyendo ejes x=0 / y=0 cuando el viewBox tiene coordenadas negativas.
-    function renderGrid(minX, minY, vw, vh, isLight) {
+    // Dibuja la cuadrícula según el paso en unidades viewBox (1, 4, 8 o 16)
+    // y los ejes centrales / origen (0,0) cuando están habilitados.
+    function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes) {
       var grid = document.getElementById('grid-overlay');
       grid.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
-      var strokeColor = isLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.12)';
-      var axisColor = isLight ? 'rgba(0,0,0,0.28)' : 'rgba(255,255,255,0.25)';
+      var strokeColor = isLight ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.11)';
+      var majorColor = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.20)';
+      var axisColor = isLight ? 'rgba(0,0,0,0.34)' : 'rgba(255,255,255,0.32)';
+      var centerGuideColor = isLight ? 'rgba(0,0,0,0.20)' : 'rgba(255,255,255,0.18)';
+
       var lines = [];
-      var stepX = vw / 8;
-      var stepY = vh / 8;
       var maxX = minX + vw;
       var maxY = minY + vh;
-      var drewZeroX = false;
-      var drewZeroY = false;
 
-      for (var i = 1; i < 8; i++) {
-        var x = minX + stepX * i;
-        var y = minY + stepY * i;
-        var isZeroX = Math.abs(x) < 1e-6;
-        var isZeroY = Math.abs(y) < 1e-6;
-        if (isZeroX) drewZeroX = true;
-        if (isZeroY) drewZeroY = true;
-        var cX = (isZeroX || i === 4) ? axisColor : strokeColor;
-        var cY = (isZeroY || i === 4) ? axisColor : strokeColor;
-        lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cX + '" stroke-width="0.45" vector-effect="non-scaling-stroke" />');
-        lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cY + '" stroke-width="0.45" vector-effect="non-scaling-stroke" />');
+      if (showGrid) {
+        var step = Math.max(1, Number(gridStep) || 8);
+        var maxSpan = Math.max(vw, vh);
+        // Evita saturar el lienzo si el viewBox es muy grande y el usuario eligió paso 1
+        while (maxSpan / step > 96) {
+          step *= 2;
+        }
+        var startX = Math.ceil(minX / step) * step;
+        for (var x = startX; x < maxX - 1e-6; x += step) {
+          if (Math.abs(x - minX) < 1e-6) continue;
+          var isZeroX = Math.abs(x) < 1e-6;
+          var isMajorX = !isZeroX && Math.abs(Math.round(x / (step * 4)) * (step * 4) - x) < 1e-6;
+          if (!isZeroX) {
+            var cx = isMajorX ? majorColor : strokeColor;
+            lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cx + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
+          }
+        }
+        var startY = Math.ceil(minY / step) * step;
+        for (var y = startY; y < maxY - 1e-6; y += step) {
+          if (Math.abs(y - minY) < 1e-6) continue;
+          var isZeroY = Math.abs(y) < 1e-6;
+          var isMajorY = !isZeroY && Math.abs(Math.round(y / (step * 4)) * (step * 4) - y) < 1e-6;
+          if (!isZeroY) {
+            var cy = isMajorY ? majorColor : strokeColor;
+            lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cy + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
+          }
+        }
       }
 
-      if (!drewZeroX && minX < 0 && maxX > 0) {
-        lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.5" vector-effect="non-scaling-stroke" />');
+      if (showAxes) {
+        var midX = minX + vw / 2;
+        var midY = minY + vh / 2;
+        if (Math.abs(midX) > 1e-6) {
+          lines.push('<line x1="' + midX + '" y1="' + minY + '" x2="' + midX + '" y2="' + maxY + '" stroke="' + centerGuideColor + '" stroke-width="0.45" stroke-dasharray="2,2" vector-effect="non-scaling-stroke" />');
+        }
+        if (Math.abs(midY) > 1e-6) {
+          lines.push('<line x1="' + minX + '" y1="' + midY + '" x2="' + maxX + '" y2="' + midY + '" stroke="' + centerGuideColor + '" stroke-width="0.45" stroke-dasharray="2,2" vector-effect="non-scaling-stroke" />');
+        }
+        if (minX <= 0 && maxX >= 0) {
+          lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
+        }
+        if (minY <= 0 && maxY >= 0) {
+          lines.push('<line x1="' + minX + '" y1="0" x2="' + maxX + '" y2="0" stroke="' + axisColor + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
+        }
       }
-      if (!drewZeroY && minY < 0 && maxY > 0) {
-        lines.push('<line x1="' + minX + '" y1="0" x2="' + maxX + '" y2="0" stroke="' + axisColor + '" stroke-width="0.5" vector-effect="non-scaling-stroke" />');
-      }
+
       grid.innerHTML = lines.join('');
     }
 
     window.__lastState = null;
 
-    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid) {
-      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid];
+    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes) {
+      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes];
       document.body.className = 'bg-' + bgMode;
       sizeFrame(vw, vh);
 
@@ -205,8 +231,8 @@ object SvgHtmlTemplate {
       }
 
       var grid = document.getElementById('grid-overlay');
-      if (showGrid) {
-        renderGrid(minX, minY, vw, vh, bgMode === 'light');
+      if (showGrid || showAxes) {
+        renderGrid(minX, minY, vw, vh, bgMode === 'light', !!showGrid, gridStep, !!showAxes);
         grid.classList.add('visible');
       } else {
         grid.classList.remove('visible');

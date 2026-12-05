@@ -44,6 +44,8 @@ fun SvgPreviewPane(
     viewBox: ViewBoxBounds,
     canvasBg: CanvasBackground,
     showGrid: Boolean,
+    gridStep: Int,
+    showCenterAxes: Boolean,
     onCycleBackground: () -> Unit,
     onToggleGrid: () -> Unit,
     modifier: Modifier = Modifier
@@ -55,15 +57,17 @@ fun SvgPreviewPane(
     val latestViewBox by rememberUpdatedState(viewBox)
     val latestBg by rememberUpdatedState(canvasBg)
     val latestGrid by rememberUpdatedState(showGrid)
+    val latestGridStep by rememberUpdatedState(gridStep)
+    val latestCenterAxes by rememberUpdatedState(showCenterAxes)
 
     fun pushToWebView(wv: WebView) {
         val b64 = Base64.encodeToString(latestSvg.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val vb = latestViewBox
-        val js = "window.updateSvg('$b64', ${vb.minX}, ${vb.minY}, ${vb.width}, ${vb.height}, '${latestBg.id}', $latestGrid);"
+        val js = "window.updateSvg('$b64', ${vb.minX}, ${vb.minY}, ${vb.width}, ${vb.height}, '${latestBg.id}', $latestGrid, $latestGridStep, $latestCenterAxes);"
         wv.evaluateJavascript(js, null)
     }
 
-    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, isShellReady) {
+    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, gridStep, showCenterAxes, isShellReady) {
         val wv = webViewRef
         if (wv != null && isShellReady) {
             pushToWebView(wv)
@@ -110,7 +114,7 @@ fun SvgPreviewPane(
             }
         )
 
-        // Únicamente 2 controles discretos en la esquina superior derecha: Fondo y Grid
+        // Controles discretos en la esquina superior derecha: Fondo y Grid
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -141,7 +145,7 @@ fun SvgPreviewPane(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Grid",
+                    text = if (showGrid) "Grid $gridStep" else "Grid",
                     color = if (showGrid) GrayPalette.TextBright else GrayPalette.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp

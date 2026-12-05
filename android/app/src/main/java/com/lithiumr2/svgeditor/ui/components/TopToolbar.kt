@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
 // Barra superior única de 44 dp: menú lateral + archivo/carpeta a la izquierda;
-// Deshacer, Rehacer, Herramientas/Capas y Guardar directo a la derecha.
+// Deshacer, Rehacer, Herramientas/Capas, Configuración y Guardar directo a la derecha.
 @Composable
 fun TopToolbar(
     title: String,
@@ -37,6 +37,7 @@ fun TopToolbar(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onOpenToolsAndLayers: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSave: () -> Unit
 ) {
     Row(
@@ -71,7 +72,7 @@ fun TopToolbar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             ToolbarIconButton(
                 icon = EditorIcons.Undo,
@@ -90,6 +91,12 @@ fun TopToolbar(
                 contentDesc = "Herramientas y capas",
                 enabled = hasActiveTab,
                 onClick = onOpenToolsAndLayers
+            )
+            ToolbarIconButton(
+                icon = EditorIcons.SettingsGear,
+                contentDesc = "Configuración",
+                enabled = true,
+                onClick = onOpenSettings
             )
             ToolbarIconButton(
                 icon = EditorIcons.SaveFile,
@@ -111,7 +118,7 @@ private fun ToolbarIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

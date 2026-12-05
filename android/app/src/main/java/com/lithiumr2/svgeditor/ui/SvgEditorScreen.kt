@@ -1,5 +1,6 @@
 package com.lithiumr2.svgeditor.ui
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,21 +58,23 @@ import androidx.lifecycle.LifecycleOwner
 import com.lithiumr2.svgeditor.editor.CanvasBackground
 import com.lithiumr2.svgeditor.editor.EditorPreferences
 import com.lithiumr2.svgeditor.editor.FoldRegion
+import com.lithiumr2.svgeditor.editor.SvgCodeTools
 import com.lithiumr2.svgeditor.editor.SvgLayerNode
 import com.lithiumr2.svgeditor.editor.SvgMetrics
-import com.lithiumr2.svgeditor.editor.SvgNativeBridge
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.editor.SvgTemplatePreset
 import com.lithiumr2.svgeditor.editor.SvgTemplates
 import com.lithiumr2.svgeditor.editor.SvgValidationResult
 import com.lithiumr2.svgeditor.editor.SvgValidator
 import com.lithiumr2.svgeditor.editor.ViewBoxBounds
+import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.ui.components.EditorIcons
 import com.lithiumr2.svgeditor.ui.components.EditorTabsBar
 import com.lithiumr2.svgeditor.ui.components.LayersSheet
 import com.lithiumr2.svgeditor.ui.components.NewTemplateDialog
 import com.lithiumr2.svgeditor.ui.components.ProjectDrawerContent
+import com.lithiumr2.svgeditor.ui.components.SettingsSheet
 import com.lithiumr2.svgeditor.ui.components.ShortcutKeyboardBar
 import com.lithiumr2.svgeditor.ui.components.SvgCodeEditor
 import com.lithiumr2.svgeditor.ui.components.SvgPreviewPane
@@ -86,16 +89,26 @@ fun SvgEditorScreen(
     isInitializing: Boolean,
     hasFolder: Boolean,
     folderName: String?,
+    rootUri: Uri?,
     folderNotice: String?,
+    workspaceFolders: List<WorkspaceFolderNode>,
     workspaceFiles: List<WorkspaceSvgFile>,
+    expandedFolderUris: Set<String>,
     tabs: List<SvgTabDocument>,
     activeTab: SvgTabDocument?,
     preferences: EditorPreferences,
     isSaving: Boolean,
     saveErrorNotice: String?,
+    statusNotice: String?,
     onSelectFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
-    onCreateFileInFolder: (String?) -> Unit,
+    onToggleFolderExpanded: (String) -> Unit,
+    onCreateFileInFolder: (String?, Uri?) -> Unit,
+    onCreateSubfolder: (String, Uri?) -> Unit,
+    onRenameItem: (Uri, String, Boolean) -> Unit,
+    onDuplicateFile: (WorkspaceSvgFile) -> Unit,
+    onMoveItem: (Uri, Uri, Uri, String, Boolean) -> Unit,
+    onDeleteItem: (Uri, Boolean) -> Unit,
     onOpenWorkspaceFile: (WorkspaceSvgFile) -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -104,7 +117,7 @@ fun SvgEditorScreen(
     onSaveActiveTab: () -> Unit,
     onFlushAutosave: () -> Unit,
     onRefreshOnResume: () -> Unit,
-    onCopyWholeSvg: () -> Unit,
+    onCopyText: (String, String) -> Unit,
     onUpdatePreferences: (EditorPreferences) -> Unit
 ) {
     if (isInitializing) {
@@ -140,6 +153,7 @@ fun SvgEditorScreen(
     val previewFraction = preferences.previewFraction.coerceIn(0.18f, 0.70f)
 
     var showLayersSheet by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showNewDialog by remember { mutableStateOf(false) }
     var scrollRequestSeq by remember { mutableIntStateOf(0) }
     var scrollToLineRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -154,7 +168,7 @@ fun SvgEditorScreen(
     val latestRefreshOnResume by rememberUpdatedState(onRefreshOnResume)
     val latestPreferences by rememberUpdatedState(preferences)
 
-    // Guarda cambios pendientes al pasar a segundo plano y verifica cambios externos al volver.
+    // Guarda cambios pendientes al pasar a segundo plano y sincroniza cambios externos al regresar.
     val lifecycleOwner = LocalContext.current as? LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         if (lifecycleOwner == null) return@DisposableEffect onDispose {}
@@ -171,16 +185,31 @@ fun SvgEditorScreen(
         }
     }
 
-    // Autoguardado con debounce de 500 ms en Dispatchers.IO sin reiniciar TextFieldValue ni cursor.
-    LaunchedEffect(activeTab?.id, activeTab?.textFieldValue?.text, activeTab?.fileUri) {
-        if (activeTab != null && activeTab.fileUri != null && activeTab.isDirty) {
-            delay(500L)
+    // Autoguardado respetando preferencias en tiempo real sin interrumpir el cursor del usuario.
+    LaunchedEffect(
+        activeTab?.id,
+        activeTab?.textFieldValue?.text,
+        activeTab?.fileUri,
+        preferences.autosaveEnabled,
+        preferences.autosaveIntervalMs
+    ) {
+        if (preferences.autosaveEnabled &&
+            activeTab != null &&
+            activeTab.fileUri != null &&
+            activeTab.isDirty
+        ) {
+            delay(preferences.autosaveIntervalMs)
             latestFlushAutosave()
         }
     }
 
-    // Análisis estructural C++ (JNI) con debounce de 100 ms; conserva el último render válido.
-    LaunchedEffect(activeTab?.id, activeTab?.textFieldValue?.text) {
+    // Análisis estructural (C++ nativo o alternativa Kotlin) con debounce configurable.
+    LaunchedEffect(
+        activeTab?.id,
+        activeTab?.textFieldValue?.text,
+        preferences.renderDebounceMs,
+        preferences.useNativeCppEngine
+    ) {
         val currentText = activeTab?.textFieldValue?.text
         if (currentText == null) {
             metrics = SvgMetrics()
@@ -189,8 +218,8 @@ fun SvgEditorScreen(
             validationError = null
             return@LaunchedEffect
         }
-        delay(100L)
-        when (val result = SvgValidator.analyze(currentText)) {
+        delay(preferences.renderDebounceMs)
+        when (val result = SvgValidator.analyze(currentText, preferences.useNativeCppEngine)) {
             is SvgValidationResult.Valid -> {
                 lastValidSvg = result.svgCode
                 lastValidViewBox = result.viewBox
@@ -219,7 +248,7 @@ fun SvgEditorScreen(
         line to col
     }
 
-    fun insertShortcut(shortcut: SvgShortcut) {
+    fun insertAtCaret(snippet: String, cursorOffsetFromEnd: Int = 0) {
         val cur = latestActiveTab ?: return
         val tfv = cur.textFieldValue
         val text = tfv.text
@@ -227,14 +256,17 @@ fun SvgEditorScreen(
         val end = tfv.selection.max.coerceIn(0, text.length)
         val updated = buildString {
             append(text.substring(0, start))
-            append(shortcut.snippet)
+            append(snippet)
             append(text.substring(end))
         }
-        val caretPos = (start + shortcut.snippet.length - shortcut.cursorOffsetFromEnd)
-            .coerceIn(0, updated.length)
+        val caretPos = (start + snippet.length - cursorOffsetFromEnd).coerceIn(0, updated.length)
         latestOnUpdateTab(
             cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caretPos)))
         )
+    }
+
+    fun insertShortcut(shortcut: SvgShortcut) {
+        insertAtCaret(shortcut.snippet, shortcut.cursorOffsetFromEnd)
     }
 
     fun jumpToLine(lineNumber: Int) {
@@ -275,21 +307,30 @@ fun SvgEditorScreen(
         drawerContent = {
             ProjectDrawerContent(
                 folderName = folderName,
+                rootUri = rootUri,
+                folders = workspaceFolders,
                 files = workspaceFiles,
+                expandedFolderUris = expandedFolderUris,
                 activeUriString = activeTab?.fileUri?.toString(),
+                onToggleFolderExpanded = onToggleFolderExpanded,
                 onSelectFolder = {
                     scope.launch { drawerState.close() }
                     onSelectFolder()
                 },
                 onRefreshFolder = onRefreshFolder,
-                onCreateFileInFolder = { name ->
-                    onCreateFileInFolder(name)
+                onCreateFileInFolder = { name, parentUri ->
+                    onCreateFileInFolder(name, parentUri)
                     scope.launch { drawerState.close() }
                 },
+                onCreateSubfolder = onCreateSubfolder,
                 onOpenWorkspaceFile = { file ->
                     onOpenWorkspaceFile(file)
                     scope.launch { drawerState.close() }
-                }
+                },
+                onRenameItem = onRenameItem,
+                onDuplicateFile = onDuplicateFile,
+                onMoveItem = onMoveItem,
+                onDeleteItem = onDeleteItem
             )
         }
     ) {
@@ -314,6 +355,7 @@ fun SvgEditorScreen(
                 onUndo = { latestActiveTab?.let { latestOnUpdateTab(it.undo()) } },
                 onRedo = { latestActiveTab?.let { latestOnUpdateTab(it.redo()) } },
                 onOpenToolsAndLayers = { showLayersSheet = true },
+                onOpenSettings = { showSettingsSheet = true },
                 onSave = onSaveActiveTab
             )
 
@@ -323,13 +365,13 @@ fun SvgEditorScreen(
                     activeTabId = null,
                     onSelectTab = onSelectTab,
                     onCloseTab = onCloseTab,
-                    onAddTab = { onCreateFileInFolder(null) }
+                    onAddTab = { onCreateFileInFolder(null, rootUri) }
                 )
                 ZeroTabsEmptyPane(
                     folderName = folderName ?: "la carpeta",
                     fileCount = workspaceFiles.size,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
-                    onCreateSvg = { onCreateFileInFolder(null) },
+                    onCreateSvg = { onCreateFileInFolder(null, rootUri) },
                     modifier = Modifier.weight(1f)
                 )
             } else {
@@ -347,6 +389,8 @@ fun SvgEditorScreen(
                             viewBox = lastValidViewBox,
                             canvasBg = canvasBg,
                             showGrid = showGrid,
+                            gridStep = preferences.gridStep,
+                            showCenterAxes = preferences.showCenterAxes,
                             onCycleBackground = {
                                 onUpdatePreferences(
                                     latestPreferences.copy(canvasBgId = canvasBg.next().id)
@@ -403,7 +447,7 @@ fun SvgEditorScreen(
                             activeTabId = activeTab.id,
                             onSelectTab = onSelectTab,
                             onCloseTab = onCloseTab,
-                            onAddTab = { onCreateFileInFolder(null) }
+                            onAddTab = { onCreateFileInFolder(null, rootUri) }
                         )
 
                         key(activeTab.id) {
@@ -411,6 +455,9 @@ fun SvgEditorScreen(
                                 value = activeTab.textFieldValue,
                                 folds = folds,
                                 foldedLines = activeTab.foldedLines,
+                                fontSizeSp = preferences.fontSizeSp,
+                                wordWrap = preferences.wordWrap,
+                                showLineNumbers = preferences.showLineNumbers,
                                 onValueChange = { next, nextFolded ->
                                     latestOnUpdateTab(
                                         latestActiveTab?.applyEdit(next, nextFolded) ?: return@SvgCodeEditor
@@ -431,7 +478,7 @@ fun SvgEditorScreen(
                     }
                 }
 
-                // Franja inferior de diagnóstico XML, estado de guardado y posición del cursor
+                // Franja inferior de diagnóstico XML, estado de guardado, motor activo y cursor
                 HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
                 Row(
                     modifier = Modifier
@@ -443,10 +490,13 @@ fun SvgEditorScreen(
                 ) {
                     val statusMessage = when {
                         saveErrorNotice != null -> saveErrorNotice
+                        statusNotice != null -> statusNotice
                         validationError != null ->
                             "Error en (${validationError!!.line}, ${validationError!!.col}): ${validationError!!.message}"
-                        isSaving || activeTab.isDirty -> "Guardando en carpeta…"
-                        else -> "Guardado en carpeta · ${metrics.nodeCount} nodos"
+                        isSaving -> "Guardando en carpeta…"
+                        activeTab.isDirty && !preferences.autosaveEnabled -> "Modificado · autoguardado desactivado"
+                        activeTab.isDirty -> "Guardando en carpeta…"
+                        else -> "Guardado · ${metrics.nodeCount} nodos"
                     }
                     Text(
                         text = statusMessage,
@@ -470,9 +520,20 @@ fun SvgEditorScreen(
                     )
                 }
 
-                ShortcutKeyboardBar(onInsert = ::insertShortcut)
+                ShortcutKeyboardBar(
+                    tabWidth = preferences.tabWidth,
+                    onInsert = ::insertShortcut
+                )
             }
         }
+    }
+
+    if (showSettingsSheet) {
+        SettingsSheet(
+            preferences = preferences,
+            onUpdatePreferences = onUpdatePreferences,
+            onDismiss = { showSettingsSheet = false }
+        )
     }
 
     if (showLayersSheet && activeTab != null) {
@@ -482,7 +543,12 @@ fun SvgEditorScreen(
             viewBoxLabel = lastValidViewBox.label,
             onFormatXml = {
                 val cur = latestActiveTab ?: return@LayersSheet
-                val formatted = SvgNativeBridge.format(cur.textFieldValue.text, minify = false)
+                val formatted = SvgValidator.format(
+                    source = cur.textFieldValue.text,
+                    minify = false,
+                    indentWidth = latestPreferences.tabWidth,
+                    useNativeEngine = latestPreferences.useNativeCppEngine
+                )
                 latestOnUpdateTab(
                     cur.applyEdit(TextFieldValue(text = formatted, selection = TextRange(0)))
                 )
@@ -490,10 +556,36 @@ fun SvgEditorScreen(
             },
             onMinifyXml = {
                 val cur = latestActiveTab ?: return@LayersSheet
-                val minified = SvgNativeBridge.format(cur.textFieldValue.text, minify = true)
+                val minified = SvgValidator.format(
+                    source = cur.textFieldValue.text,
+                    minify = true,
+                    indentWidth = latestPreferences.tabWidth,
+                    useNativeEngine = latestPreferences.useNativeCppEngine
+                )
                 latestOnUpdateTab(
                     cur.applyEdit(TextFieldValue(text = minified, selection = TextRange(0)))
                 )
+                showLayersSheet = false
+            },
+            onToggleComment = {
+                val cur = latestActiveTab ?: return@LayersSheet
+                latestOnUpdateTab(
+                    cur.applyEdit(SvgCodeTools.toggleCommentSelection(cur.textFieldValue))
+                )
+                showLayersSheet = false
+            },
+            onCleanCopy = {
+                val cur = latestActiveTab ?: return@LayersSheet
+                val clean = SvgValidator.cleanCopy(
+                    source = cur.textFieldValue.text,
+                    indentWidth = latestPreferences.tabWidth,
+                    useNativeEngine = latestPreferences.useNativeCppEngine
+                )
+                onCopyText(clean, "Copia limpia copiada al portapapeles")
+                showLayersSheet = false
+            },
+            onInsertSnippet = { snippet ->
+                insertAtCaret(snippet.code)
                 showLayersSheet = false
             },
             onOpenTemplates = {
@@ -501,7 +593,8 @@ fun SvgEditorScreen(
                 showNewDialog = true
             },
             onCopyAll = {
-                onCopyWholeSvg()
+                val cur = latestActiveTab ?: return@LayersSheet
+                onCopyText(cur.textFieldValue.text, "SVG copiado al portapapeles")
                 showLayersSheet = false
             },
             onSelectLayer = { node ->
@@ -521,6 +614,12 @@ fun SvgEditorScreen(
                     node.startLine,
                     node.endLine
                 )
+                val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
+                latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
+            },
+            onShiftLayer = { node, dx, dy ->
+                val cur = latestActiveTab ?: return@LayersSheet
+                val updated = SvgCodeTools.shiftLayerCoordinates(cur.textFieldValue.text, node, dx, dy)
                 val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
                 latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
             },
@@ -578,7 +677,7 @@ private fun FolderRequiredScreen(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Los archivos .svg se leerán y guardarán directamente dentro de esa carpeta. Las preferencias y pestañas abiertas se conservan aparte.",
+                text = "Los archivos .svg y subcarpetas se leerán y guardarán directamente dentro de esa carpeta. Las preferencias y pestañas abiertas se conservan aparte.",
                 color = GrayPalette.TextSecondary,
                 fontSize = 12.sp,
                 lineHeight = 18.sp,

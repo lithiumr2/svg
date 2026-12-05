@@ -73,4 +73,63 @@ object SvgTemplates {
             """.trimIndent()
         )
     )
+
+    data class StructuralSnippet(
+        val id: String,
+        val label: String,
+        val subtitle: String,
+        val code: String
+    )
+
+    val STRUCTURAL_SNIPPETS = listOf(
+        StructuralSnippet(
+            id = "group-id",
+            label = "<g id=\"grupo\">",
+            subtitle = "Contenedor agrupado con identificador",
+            code = "<g id=\"grupo\">\n  \n</g>"
+        ),
+        StructuralSnippet(
+            id = "defs-gradient",
+            label = "<defs> linearGradient",
+            subtitle = "Degradado lineal reutilizable",
+            code = """
+<defs>
+  <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" stop-color="#e0e0e0" />
+    <stop offset="100%" stop-color="#404040" />
+  </linearGradient>
+</defs>
+            """.trimIndent()
+        ),
+        StructuralSnippet(
+            id = "defs-clip",
+            label = "<defs> clipPath",
+            subtitle = "Máscara de recorte vectorial",
+            code = """
+<defs>
+  <clipPath id="clip1">
+    <rect x="0" y="0" width="32" height="32" rx="4" />
+  </clipPath>
+</defs>
+            """.trimIndent()
+        ),
+        StructuralSnippet(
+            id = "circle-shape",
+            label = "<circle />",
+            subtitle = "Círculo centrado básico",
+            code = """<circle cx="16" cy="16" r="8" fill="none" stroke="#e0e0e0" stroke-width="1.5" />"""
+        ),
+        StructuralSnippet(
+            id = "rect-shape",
+            label = "<rect />",
+            subtitle = "Rectángulo con bordes redondeados",
+            code = """<rect x="4" y="4" width="24" height="24" rx="3" fill="none" stroke="#e0e0e0" stroke-width="1.5" />"""
+        ),
+        StructuralSnippet(
+            id = "path-shape",
+            label = "<path />",
+            subtitle = "Trazo vectorial editable",
+            code = """<path d="M4 16 L16 4 L28 16" fill="none" stroke="#e0e0e0" stroke-width="1.5" stroke-linecap="round" />"""
+        )
+    )
 }

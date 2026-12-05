@@ -37,7 +37,7 @@ data class NativeSvgAnalysis(
 )
 
 // Puente JNI hacia el motor nativo C++ "svgengine".
-// Carga el binario .so una vez y traduce la salida JSON nativa a modelos inmutables de Kotlin.
+// Carga la librería compartida .so una sola vez y traduce cadenas JSON/XML entre C++ y Kotlin.
 object SvgNativeBridge {
     init {
         System.loadLibrary("svgengine")
@@ -45,6 +45,8 @@ object SvgNativeBridge {
 
     private external fun nativeAnalyzeSvg(svgCode: String): String
     private external fun nativeFormatSvg(svgCode: String, minify: Boolean): String
+    private external fun nativeFormatSvgWithIndent(svgCode: String, minify: Boolean, indentWidth: Int): String
+    private external fun nativeCleanSvgCopy(svgCode: String, indentWidth: Int): String
 
     fun analyze(svgCode: String): NativeSvgAnalysis {
         val rawJson = nativeAnalyzeSvg(svgCode)
@@ -107,7 +109,11 @@ object SvgNativeBridge {
         )
     }
 
-    fun format(svgCode: String, minify: Boolean): String {
-        return nativeFormatSvg(svgCode, minify)
+    fun format(svgCode: String, minify: Boolean, indentWidth: Int = 2): String {
+        return nativeFormatSvgWithIndent(svgCode, minify, indentWidth)
+    }
+
+    fun cleanCopy(svgCode: String, indentWidth: Int = 2): String {
+        return nativeCleanSvgCopy(svgCode, indentWidth)
     }
 }

@@ -6,13 +6,15 @@ import androidx.compose.ui.text.input.TextFieldValue
 import java.util.UUID
 
 // Cada pestaña mantiene en memoria el documento activo, su URI dentro de la carpeta SAF,
-// las líneas plegadas y un historial Undo/Redo acotado (máximo 75 pasos) que nunca se guarda en disco.
+// la marca de tiempo conocida en disco, las líneas plegadas y un historial Undo/Redo acotado (máximo 75 pasos).
 data class SvgTabDocument(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
+    val relativePath: String = title,
     val fileUri: Uri? = null,
     val textFieldValue: TextFieldValue,
     val lastSavedText: String,
+    val lastKnownDiskModified: Long = 0L,
     val undoStack: List<TextFieldValue> = emptyList(),
     val redoStack: List<TextFieldValue> = emptyList(),
     val foldedLines: Set<Int> = emptySet()
@@ -72,12 +74,21 @@ data class SvgTabDocument(
         return copy(foldedLines = foldedLines - lines)
     }
 
-    // Si el archivo cambió fuera de la app en la carpeta, sincroniza el texto de disco
+    // Actualiza la línea base tras escribir desde la app sin alterar el cursor ni la selección del editor.
+    fun markSaved(writtenText: String, diskModified: Long): SvgTabDocument {
+        return copy(
+            lastSavedText = writtenText,
+            lastKnownDiskModified = if (diskModified > 0L) diskModified else lastKnownDiskModified
+        )
+    }
+
+    // Si el archivo cambió fuera de la app en la carpeta, sincroniza automáticamente el texto de disco
     // y limpia Undo/Redo en memoria para evitar deshacer contra un estado obsoleto.
-    fun syncExternalDiskUpdate(diskContent: String): SvgTabDocument {
+    fun syncExternalDiskUpdate(diskContent: String, diskModified: Long = 0L): SvgTabDocument {
         return copy(
             textFieldValue = TextFieldValue(text = diskContent, selection = TextRange(0)),
             lastSavedText = diskContent,
+            lastKnownDiskModified = if (diskModified > 0L) diskModified else lastKnownDiskModified,
             undoStack = emptyList(),
             redoStack = emptyList(),
             foldedLines = emptySet()

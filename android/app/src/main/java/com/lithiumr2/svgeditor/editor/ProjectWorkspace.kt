@@ -76,6 +76,24 @@ class ProjectWorkspace(private val context: Context) {
         }.getOrNull() ?: treeUri.lastPathSegment?.substringAfterLast(':') ?: "Carpeta"
     }
 
+    // Decodifica la ruta legible del árbol SAF (p. ej. "primary:Documents/GodotProjects/td/Sprites/svg")
+    // para que el usuario distinga carpetas con el mismo nombre en distintas ubicaciones.
+    fun describeTreePath(treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            ?: treeUri.lastPathSegment
+            ?: return queryFolderName(treeUri)
+        val colonIdx = docId.indexOf(':')
+        if (colonIdx == -1) return docId
+        val volume = docId.substring(0, colonIdx)
+        val rel = docId.substring(colonIdx + 1).trimStart('/')
+        val volumeLabel = if (volume.equals("primary", ignoreCase = true)) {
+            "Interno"
+        } else {
+            volume
+        }
+        return if (rel.isEmpty()) volumeLabel else "$volumeLabel/$rel"
+    }
+
     // Recorre recursivamente subcarpetas y .svg dentro del árbol SAF protegiendo contra ciclos.
     // Incluye reintento para proveedores asíncronos (EXTRA_LOADING), respaldo sin proyección estricta
     // y lectura por DocumentFile para no omitir archivos en ningún proveedor SAF de Android.

@@ -91,6 +91,7 @@ private sealed interface DrawerModalState {
 @Composable
 fun ProjectDrawerContent(
     folderName: String?,
+    folderPath: String?,
     rootUri: Uri?,
     folders: List<WorkspaceFolderNode>,
     files: List<WorkspaceSvgFile>,
@@ -153,13 +154,12 @@ fun ProjectDrawerContent(
             expandedFolderUris.contains(it.documentUri.toString())
         }
 
-        // Cabecera de carpeta raíz con conteo real de archivos .svg detectados
+        // Cabecera de carpeta raíz con ruta completa y conteo real de archivos .svg detectados
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
                 .background(GrayPalette.BgRoot)
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -172,9 +172,19 @@ fun ProjectDrawerContent(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!folderPath.isNullOrBlank()) {
+                    Text(
+                        text = folderPath,
+                        color = GrayPalette.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = "${files.size} .svg" + if (folders.isNotEmpty()) " · ${folders.size} carpetas" else "",
-                    color = GrayPalette.TextMuted,
+                    color = GrayPalette.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
                     maxLines = 1

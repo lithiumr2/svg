@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 var folderUri by remember { mutableStateOf<Uri?>(null) }
                 var rootDocUri by remember { mutableStateOf<Uri?>(null) }
                 var folderName by remember { mutableStateOf<String?>(null) }
+                var folderPath by remember { mutableStateOf<String?>(null) }
                 var folderNotice by remember { mutableStateOf<String?>(null) }
                 var workspaceFolders by remember { mutableStateOf<List<WorkspaceFolderNode>>(emptyList()) }
                 var workspaceFiles by remember { mutableStateOf<List<WorkspaceSvgFile>>(emptyList()) }
@@ -137,6 +138,7 @@ class MainActivity : ComponentActivity() {
                     folderUri = null
                     rootDocUri = null
                     folderName = null
+                    folderPath = null
                     workspaceFolders = emptyList()
                     workspaceFiles = emptyList()
                     expandedFolderUris = emptySet()
@@ -162,6 +164,7 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val name = workspace.queryFolderName(treeUri)
+                        val displayPath = workspace.describeTreePath(treeUri)
                         val snapshot = workspace.scanWorkspaceTree(treeUri)
                         if (snapshot == null) {
                             withContext(Dispatchers.Main) {
@@ -208,6 +211,7 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.Main) {
                             folderUri = treeUri
                             folderName = name
+                            folderPath = displayPath
                             folderNotice = null
                             applySnapshot(snapshot)
                             expandedFolderUris = restoredExpanded
@@ -388,6 +392,7 @@ class MainActivity : ComponentActivity() {
                     isInitializing = isInitializing,
                     hasFolder = folderUri != null,
                     folderName = folderName,
+                    folderPath = folderPath,
                     rootUri = rootDocUri,
                     folderNotice = folderNotice,
                     workspaceFolders = workspaceFolders,
@@ -399,7 +404,8 @@ class MainActivity : ComponentActivity() {
                     isSaving = isSaving,
                     saveErrorNotice = saveErrorNotice,
                     statusNotice = statusNotice,
-                    onSelectFolder = { folderPickerLauncher.launch(folderUri) },
+                    // No fija folderUri inicial para que "Cambiar" permita navegar libremente a otra ruta (p. ej. Documents/... vs raíz)
+                    onSelectFolder = { folderPickerLauncher.launch(null) },
                     onRefreshFolder = { refreshFolderAndSyncExternal() },
                     onToggleFolderExpanded = { dirUriStr ->
                         val nextExpanded = if (expandedFolderUris.contains(dirUriStr)) {

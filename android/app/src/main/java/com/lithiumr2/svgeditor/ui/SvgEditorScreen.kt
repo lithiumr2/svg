@@ -89,6 +89,7 @@ fun SvgEditorScreen(
     isInitializing: Boolean,
     hasFolder: Boolean,
     folderName: String?,
+    folderPath: String?,
     rootUri: Uri?,
     folderNotice: String?,
     workspaceFolders: List<WorkspaceFolderNode>,
@@ -308,6 +309,7 @@ fun SvgEditorScreen(
         drawerContent = {
             ProjectDrawerContent(
                 folderName = folderName,
+                folderPath = folderPath,
                 rootUri = rootUri,
                 folders = workspaceFolders,
                 files = workspaceFiles,
@@ -371,6 +373,7 @@ fun SvgEditorScreen(
                 )
                 ZeroTabsEmptyPane(
                     folderName = folderName ?: "la carpeta",
+                    folderPath = folderPath,
                     fileCount = workspaceFiles.size,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onCreateSvg = { onCreateFileInFolder(null, rootUri) },
@@ -721,6 +724,7 @@ private fun FolderRequiredScreen(
 @Composable
 private fun ZeroTabsEmptyPane(
     folderName: String,
+    folderPath: String?,
     fileCount: Int,
     onOpenDrawer: () -> Unit,
     onCreateSvg: () -> Unit,
@@ -750,6 +754,17 @@ private fun ZeroTabsEmptyPane(
                 fontWeight = FontWeight.Medium,
                 textAlign = TextAlign.Center
             )
+            if (!folderPath.isNullOrBlank()) {
+                Text(
+                    text = folderPath,
+                    color = GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
             Text(
                 text = if (fileCount > 0) {
                     "Tienes $fileCount archivo(s) .svg en «$folderName». Abre uno desde el cajón o crea uno nuevo en la carpeta."

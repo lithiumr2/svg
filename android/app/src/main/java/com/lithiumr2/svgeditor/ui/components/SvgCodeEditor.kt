@@ -122,7 +122,7 @@ fun SvgCodeEditor(
     val lineHeightDp = with(density) { resolvedLineHeightSp.sp.toDp() }
 
     // Calcula alturas reales por línea lógica para mantener alineados números y flechas incluso con Word Wrap activo.
-    val wrappedRowMetrics = remember(projection, textLayoutResult, wordWrap) {
+    val wrappedRowMetrics = remember(projection, textLayoutResult, wordWrap, lineHeightPx) {
         val count = projection.visibleLines.size
         val starts = IntArray(count)
         var offset = 0
@@ -131,17 +131,18 @@ fun SvgCodeEditor(
             offset += projection.visibleLines[i].rawText.length + 1
         }
         val layout = textLayoutResult
-        if (layout == null || !wordWrap) {
+        if (layout == null || !wordWrap || layout.lineCount == 0) {
             Pair(null as IntArray?, null as FloatArray?)
         } else {
-            val visLen = projection.visibleText.length
+            val layoutLen = layout.layoutInput.text.length
+            val maxVisualLine = (layout.lineCount - 1).coerceAtLeast(0)
             val firstVisualLines = IntArray(count)
             val heightsPx = FloatArray(count)
             for (i in 0 until count) {
-                val startOff = starts[i].coerceIn(0, visLen)
-                val endOff = (starts[i] + projection.visibleLines[i].rawText.length).coerceIn(startOff, visLen)
-                val lStart = layout.getLineForOffset(startOff).coerceIn(0, (layout.lineCount - 1).coerceAtLeast(0))
-                val lEnd = layout.getLineForOffset(endOff).coerceIn(lStart, (layout.lineCount - 1).coerceAtLeast(0))
+                val startOff = starts[i].coerceIn(0, layoutLen)
+                val endOff = (starts[i] + projection.visibleLines[i].rawText.length).coerceIn(startOff, layoutLen)
+                val lStart = layout.getLineForOffset(startOff).coerceIn(0, maxVisualLine)
+                val lEnd = layout.getLineForOffset(endOff).coerceIn(lStart, maxVisualLine)
                 firstVisualLines[i] = lStart
                 heightsPx[i] = (layout.getLineBottom(lEnd) - layout.getLineTop(lStart)).coerceAtLeast(lineHeightPx)
             }
@@ -382,7 +383,7 @@ fun SvgCodeEditor(
 
             if (autocomplete != null && layout != null) {
                 val visiblePos = visibleFieldValue.selection.start
-                    .coerceIn(0, visibleFieldValue.text.length)
+                    .coerceIn(0, layout.layoutInput.text.length)
                 val cursorRect = layout.getCursorRect(visiblePos)
                 val popupW = with(density) { 210.dp.toPx() }
                 val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }

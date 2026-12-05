@@ -172,6 +172,14 @@ fun SettingsSheet(
                     onSelect = { bg -> onUpdatePreferences(preferences.copy(canvasBgId = bg)) }
                 )
 
+                SettingToggleRow(
+                    label = "Mostrar cuadrícula (Grid)",
+                    checked = preferences.showGrid,
+                    onToggle = {
+                        onUpdatePreferences(preferences.copy(showGrid = !preferences.showGrid))
+                    }
+                )
+
                 SettingSegmentedRow(
                     label = "Paso de Grid (unidades viewBox)",
                     options = listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"),

@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
 
     // Ámbito dedicado a E/S (SAF + caché privada en filesDir) y mutex para serializar escrituras.
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stateSaveDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val saveMutex = Mutex()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
 
                 fun persistPrivateStateAsync(nextState: PrivateAppState) {
                     privateState = nextState
-                    ioScope.launch {
+                    ioScope.launch(stateSaveDispatcher) {
                         sessionStore.save(nextState)
                     }
                 }

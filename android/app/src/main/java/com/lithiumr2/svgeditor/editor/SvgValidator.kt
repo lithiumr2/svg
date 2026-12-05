@@ -172,6 +172,17 @@ object SvgValidator {
                 while (i < closePos + 2) adv()
                 continue
             }
+            if (i + 8 < n && xml.startsWith("<![CDATA[", i)) {
+                val cLine = line
+                val cCol = col
+                val closePos = xml.indexOf("]]>", i + 9)
+                if (closePos == -1) {
+                    fail(cLine, cCol, "Bloque CDATA sin cerrar")
+                    break
+                }
+                while (i < closePos + 3) adv()
+                continue
+            }
 
             val tagStartLine = line
             val tagStartCol = col
@@ -385,7 +396,7 @@ object SvgValidator {
                 }
                 i++
             }
-            val raw = source.substring(start, i).replace(Regex("""\s+"""), " ").replace(" >", ">")
+            val raw = normalizeTagWhitespace(source.substring(start, i))
             val kind = when {
                 raw.startsWith("</") -> "close"
                 raw.endsWith("/>") -> "self"
@@ -423,6 +434,36 @@ object SvgValidator {
             idx++
         }
         return out.joinToString("\n")
+    }
+
+    private fun normalizeTagWhitespace(rawTag: String): String {
+        val out = StringBuilder(rawTag.length)
+        var quote: Char? = null
+        var lastSpace = false
+        for (ch in rawTag) {
+            if (quote != null) {
+                out.append(ch)
+                if (ch == quote) quote = null
+                continue
+            }
+            if (ch == '"' || ch == '\'') {
+                quote = ch
+                lastSpace = false
+                out.append(ch)
+                continue
+            }
+            if (ch.isWhitespace()) {
+                if (!lastSpace && out.isNotEmpty()) {
+                    out.append(' ')
+                    lastSpace = true
+                }
+                continue
+            }
+            lastSpace = false
+            out.append(ch)
+        }
+        val res = out.toString()
+        return if (res.endsWith(" >")) res.dropLast(2) + ">" else res
     }
 
     fun toggleLayerVisibility(source: String, startLine: Int): String {

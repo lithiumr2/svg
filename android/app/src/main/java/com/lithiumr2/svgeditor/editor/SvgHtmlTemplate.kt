@@ -159,21 +159,19 @@ object SvgHtmlTemplate {
         for (var x = startX; x < maxX - 1e-6; x += step) {
           if (Math.abs(x - minX) < 1e-6) continue;
           var isZeroX = Math.abs(x) < 1e-6;
-          var isMajorX = !isZeroX && Math.abs(Math.round(x / (step * 4)) * (step * 4) - x) < 1e-6;
-          if (!isZeroX) {
-            var cx = isMajorX ? majorColor : strokeColor;
-            lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cx + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
-          }
+          if (showAxes && isZeroX) continue;
+          var isMajorX = Math.abs(Math.round(x / (step * 4)) * (step * 4) - x) < 1e-6;
+          var cx = isMajorX ? majorColor : strokeColor;
+          lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cx + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
         }
         var startY = Math.ceil(minY / step) * step;
         for (var y = startY; y < maxY - 1e-6; y += step) {
           if (Math.abs(y - minY) < 1e-6) continue;
           var isZeroY = Math.abs(y) < 1e-6;
-          var isMajorY = !isZeroY && Math.abs(Math.round(y / (step * 4)) * (step * 4) - y) < 1e-6;
-          if (!isZeroY) {
-            var cy = isMajorY ? majorColor : strokeColor;
-            lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cy + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
-          }
+          if (showAxes && isZeroY) continue;
+          var isMajorY = Math.abs(Math.round(y / (step * 4)) * (step * 4) - y) < 1e-6;
+          var cy = isMajorY ? majorColor : strokeColor;
+          lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cy + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
         }
       }
 

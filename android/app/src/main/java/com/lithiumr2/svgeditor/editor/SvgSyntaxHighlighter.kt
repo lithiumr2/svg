@@ -12,19 +12,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 // Resaltado sintáctico desaturado que conserva exactamente la longitud e índices del texto
 // (OffsetMapping.Identity), evitando cualquier IllegalStateException en Jetpack Compose.
 object SvgSyntaxHighlighter {
-    private val ColorPunctuation = Color(0xFF707880)
-    private val ColorTagName = Color(0xFF8AB4F8)     // Azul pizarra suave
-    private val ColorAttrName = Color(0xFFB0BEC5)    // Gris azulado
-    private val ColorAttrValue = Color(0xFFA3BE8C)   // Verde salvia
-    private val ColorNumber = Color(0xFFD8B48A)      // Arena suave
-    private val ColorComment = Color(0xFF666666)
+    private val ColorPunctuation = Color(0xFF7A7A7A) // Cierres />, </svg> y operador =
+    private val ColorTagName = Color(0xFF9BB8E8)     // Etiquetas (<svg>, <g>, <circle>, ...)
+    private val ColorAttrName = Color(0xFFB8C4D0)    // Nombres de atributos (viewBox, cx, fill, ...)
+    private val ColorAttrValue = Color(0xFFA8C59E)   // Valores entre comillas ("0", "#E04852", ...)
+    private val ColorComment = Color(0xFF5C5C5C)     // Comentarios XML
     private val ColorRegion = Color(0xFF90A4AE)      // Directivas #region / #endregion
     private val ColorText = Color(0xFFE0E0E0)
 
     private val commentRegex = Regex("""<!--([\s\S]*?)-->""")
     private val tagRegex = Regex("""</?([A-Za-z_][\w:.-]*)([^>]*?)/?>""")
     private val attrRegex = Regex("""([A-Za-z_][\w:.-]*)\s*=\s*("[^"]*"|'[^']*')""")
-    private val numberRegex = Regex("""(?<![A-Za-z_#])-?\d+(?:\.\d+)?""")
 
     fun highlight(source: String): AnnotatedString {
         if (source.isEmpty()) return AnnotatedString("")
@@ -83,17 +81,6 @@ object SvgSyntaxHighlighter {
                             safeStyle(SpanStyle(color = ColorPunctuation), eqPos, eqPos + 1)
                         }
                         safeStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
-
-                        if (valEnd - valStart > 2 && valStart + 1 < valEnd - 1) {
-                            val inner = source.substring(valStart + 1, valEnd - 1)
-                            numberRegex.findAll(inner).forEach { numMatch ->
-                                safeStyle(
-                                    SpanStyle(color = ColorNumber),
-                                    valStart + 1 + numMatch.range.first,
-                                    valStart + 1 + numMatch.range.last + 1
-                                )
-                            }
-                        }
                     }
                 }
             }

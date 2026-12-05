@@ -24,12 +24,23 @@ data class ReconciledEditResult(
 
 object CodeFoldingEngine {
 
+    private val STRUCTURAL_FOLD_TAGS = setOf(
+        "g", "defs", "symbol", "clippath", "mask", "pattern",
+        "lineargradient", "radialgradient", "marker", "style", "switch", "a"
+    )
+
     private fun isFoldAllowed(fold: FoldRegion): Boolean {
         if (fold.endLine <= fold.startLine) return false
         if (fold.kind == "region") return true
-        val lower = fold.label.lowercase()
-        // Nunca plegar la etiqueta raíz <svg>; permitir cualquier bloque interno (<g>, <defs>, etc.).
-        return !lower.startsWith("<svg>") && !lower.startsWith("<svg#") && !lower.startsWith("<svg ")
+        val tagName = fold.label
+            .removePrefix("<")
+            .substringBefore(">")
+            .substringBefore("#")
+            .substringBefore(" ")
+            .trim()
+            .lowercase()
+        // Nunca plegar la raíz <svg> ni primitivas sueltas; únicamente contenedores estructurales.
+        return tagName in STRUCTURAL_FOLD_TAGS
     }
 
     // Construye el modelo de líneas visibles ocultando las líneas internas de cada bloque plegado

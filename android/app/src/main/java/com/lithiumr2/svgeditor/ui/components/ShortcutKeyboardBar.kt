@@ -28,20 +28,24 @@ data class SvgShortcut(
     val cursorOffsetFromEnd: Int = 0
 )
 
-// Barra táctil inferior depurada: únicamente Tab y símbolos/fragmentos SVG esenciales.
+// Barra táctil inferior ordenada por frecuencia: símbolos de cierre, primitivas y atributos geométricos.
 val DEFAULT_SVG_SHORTCUTS = listOf(
     SvgShortcut("Tab", "  "),
     SvgShortcut("<", "<"),
     SvgShortcut(">", ">"),
+    SvgShortcut("/>", "/>"),
     SvgShortcut("/", "/"),
     SvgShortcut("=", "="),
     SvgShortcut("\"", "\""),
     SvgShortcut("#", "#"),
     SvgShortcut("<g>", "<g>\n  \n</g>", 5),
-    SvgShortcut("<rect />", "<rect x=\"\" y=\"\" width=\"\" height=\"\" />", 26),
-    SvgShortcut("<circle />", "<circle cx=\"\" cy=\"\" r=\"\" />", 18),
+    SvgShortcut("<rect />", "<rect x=\"\" y=\"\" width=\"\" height=\"\" />", 28),
+    SvgShortcut("<circle />", "<circle cx=\"\" cy=\"\" r=\"\" />", 16),
     SvgShortcut("<path d=\"\" />", "<path d=\"\" />", 4),
-    SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 22)
+    SvgShortcut("cx=\"\"", "cx=\"\"", 1),
+    SvgShortcut("cy=\"\"", "cy=\"\"", 1),
+    SvgShortcut("r=\"\"", "r=\"\"", 1),
+    SvgShortcut("#region", "<!-- #region Nombre -->\n\n<!-- #endregion -->", 19)
 )
 
 @Composable
@@ -53,7 +57,7 @@ fun ShortcutKeyboardBar(
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(44.dp)
             .background(GrayPalette.BgSurface),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -62,18 +66,18 @@ fun ShortcutKeyboardBar(
         items(DEFAULT_SVG_SHORTCUTS) { shortcut ->
             Box(
                 modifier = Modifier
-                    .height(32.dp)
+                    .height(34.dp)
                     .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
                     .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                     .clickable { onInsert(shortcut) }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = shortcut.label,
                     color = GrayPalette.TextPrimary,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     maxLines = 1
                 )
             }

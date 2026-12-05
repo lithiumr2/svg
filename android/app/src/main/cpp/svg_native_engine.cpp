@@ -76,6 +76,23 @@ std::string toLowerAscii(std::string s) {
     return s;
 }
 
+// Restringe el plegado por etiqueta a contenedores SVG reales para evitar pestañas
+// innecesarias sobre figuras sueltas (<circle />, <rect />) o sobre la raíz <svg>.
+bool isStructuralFoldTag(const std::string& lowerTag) {
+    return lowerTag == "g" ||
+           lowerTag == "defs" ||
+           lowerTag == "symbol" ||
+           lowerTag == "clippath" ||
+           lowerTag == "mask" ||
+           lowerTag == "pattern" ||
+           lowerTag == "lineargradient" ||
+           lowerTag == "radialgradient" ||
+           lowerTag == "marker" ||
+           lowerTag == "style" ||
+           lowerTag == "switch" ||
+           lowerTag == "a";
+}
+
 std::string trimAscii(const std::string& s) {
     size_t start = 0;
     while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
@@ -330,8 +347,8 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 stack.pop_back();
                 nodes[open.nodeIndex].endLine = line;
                 std::string lowerTag = toLowerAscii(nodes[open.nodeIndex].tag);
-                // Permite plegar cualquier bloque interno multilínea (<g>, <defs>, etc.), excluyendo la raíz <svg>.
-                if (line > open.line && lowerTag != "svg") {
+                // Solo pliega contenedores estructurales multilínea (<g>, <defs>, <symbol>, gradientes, etc.).
+                if (line > open.line && isStructuralFoldTag(lowerTag)) {
                     const SvgNode& closedNode = nodes[open.nodeIndex];
                     std::string label = "<" + closedNode.tag + (closedNode.id.empty() ? "" : "#" + closedNode.id) + ">";
                     folds.push_back(FoldRegion{open.line, line, label, "tag"});
@@ -445,9 +462,6 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
         if (!selfClosing) {
             stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx});
-        } else if (line > tagStartLine && toLowerAscii(tagName) != "svg") {
-            std::string label = "<" + tagName + (idAttr.empty() ? "" : "#" + idAttr) + " />";
-            folds.push_back(FoldRegion{tagStartLine, line, label, "tag"});
         }
     }
 

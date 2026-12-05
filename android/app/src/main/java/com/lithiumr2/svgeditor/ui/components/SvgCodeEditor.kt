@@ -81,6 +81,8 @@ fun SvgCodeEditor(
 
     val syntaxVisualTransformation = remember { SvgSyntaxHighlightVisualTransformation() }
 
+    // Proyecta solo las líneas visibles al plegar bloques (<g>, <defs>, #region)
+    // sin alterar el texto real del documento ni perder contenido colapsado.
     val projection = remember(value.text, folds, foldedLines) {
         CodeFoldingEngine.buildLineModel(value.text, folds, foldedLines)
     }

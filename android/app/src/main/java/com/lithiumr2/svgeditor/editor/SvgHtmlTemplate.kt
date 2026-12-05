@@ -15,7 +15,7 @@ enum class CanvasBackground(val id: String, val label: String) {
 object SvgHtmlTemplate {
 
     // Plantilla HTML5 única residente en memoria: garantiza namespace SVG,
-    // ajuste automático al contenedor mediante ResizeObserver y escalado 100%.
+    // fondo transparente por defecto y alineación exacta entre el SVG y la rejilla viewBox.
     fun buildShellHtml(): String = """
 <!doctype html>
 <html>
@@ -38,13 +38,14 @@ object SvgHtmlTemplate {
   body.bg-dark { background: #141414; }
   body.bg-mid { background: #2a2a2a; }
   body.bg-light { background: #dcdcdc; }
+  /* Trama en escala de grises sobria para distinguir áreas transparentes */
   body.bg-checker {
     background-color: #141414;
     background-image:
-      linear-gradient(45deg, #1f1f1f 25%, transparent 25%),
-      linear-gradient(-45deg, #1f1f1f 25%, transparent 25%),
-      linear-gradient(45deg, transparent 75%, #1f1f1f 75%),
-      linear-gradient(-45deg, transparent 75%, #1f1f1f 75%);
+      linear-gradient(45deg, #242424 25%, transparent 25%),
+      linear-gradient(-45deg, #242424 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #242424 75%),
+      linear-gradient(-45deg, transparent 75%, #242424 75%);
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
   }
@@ -53,15 +54,17 @@ object SvgHtmlTemplate {
     display: flex;
     align-items: center;
     justify-content: center;
-    border: 1px dashed #666666;
+    background: transparent !important;
+    border: 1px dashed rgba(170, 170, 170, 0.35);
     flex-shrink: 0;
   }
   body.bg-light #frame-wrap {
-    border-color: #777777;
+    border-color: rgba(45, 45, 45, 0.40);
   }
   #svg-stage {
     width: 100%;
     height: 100%;
+    background: transparent !important;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -70,12 +73,14 @@ object SvgHtmlTemplate {
     width: 100%;
     height: 100%;
     display: block;
+    background: transparent;
   }
   #svg-stage > svg {
     width: 100% !important;
     height: 100% !important;
     max-width: none !important;
     max-height: none !important;
+    background: transparent !important;
     display: block;
   }
   #grid-overlay {
@@ -84,6 +89,7 @@ object SvgHtmlTemplate {
     width: 100%;
     height: 100%;
     pointer-events: none;
+    background: transparent !important;
     display: none;
   }
   #grid-overlay.visible {
@@ -94,7 +100,7 @@ object SvgHtmlTemplate {
 <body class="bg-dark">
   <div id="frame-wrap">
     <div id="svg-stage"></div>
-    <svg id="grid-overlay" preserveAspectRatio="none"></svg>
+    <svg id="grid-overlay" preserveAspectRatio="xMidYMid meet"></svg>
   </div>
   <script>
     function decodeUtf8Base64(b64) {
@@ -126,21 +132,39 @@ object SvgHtmlTemplate {
       wrap.style.height = Math.round(h) + 'px';
     }
 
+    // Dibuja la cuadrícula alineada al origen (minX, minY) y tamaño (vw, vh) del viewBox,
+    // incluyendo ejes x=0 / y=0 cuando el viewBox tiene coordenadas negativas.
     function renderGrid(minX, minY, vw, vh, isLight) {
       var grid = document.getElementById('grid-overlay');
       grid.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
-      var strokeColor = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.16)';
-      var centerColor = isLight ? 'rgba(0,0,0,0.38)' : 'rgba(255,255,255,0.32)';
+      var strokeColor = isLight ? 'rgba(0,0,0,0.14)' : 'rgba(255,255,255,0.12)';
+      var axisColor = isLight ? 'rgba(0,0,0,0.28)' : 'rgba(255,255,255,0.25)';
       var lines = [];
       var stepX = vw / 8;
       var stepY = vh / 8;
+      var maxX = minX + vw;
+      var maxY = minY + vh;
+      var drewZeroX = false;
+      var drewZeroY = false;
+
       for (var i = 1; i < 8; i++) {
         var x = minX + stepX * i;
         var y = minY + stepY * i;
-        var cX = i === 4 ? centerColor : strokeColor;
-        var cY = i === 4 ? centerColor : strokeColor;
-        lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + (minY + vh) + '" stroke="' + cX + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
-        lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + (minX + vw) + '" y2="' + y + '" stroke="' + cY + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
+        var isZeroX = Math.abs(x) < 1e-6;
+        var isZeroY = Math.abs(y) < 1e-6;
+        if (isZeroX) drewZeroX = true;
+        if (isZeroY) drewZeroY = true;
+        var cX = (isZeroX || i === 4) ? axisColor : strokeColor;
+        var cY = (isZeroY || i === 4) ? axisColor : strokeColor;
+        lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cX + '" stroke-width="0.45" vector-effect="non-scaling-stroke" />');
+        lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cY + '" stroke-width="0.45" vector-effect="non-scaling-stroke" />');
+      }
+
+      if (!drewZeroX && minX < 0 && maxX > 0) {
+        lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.5" vector-effect="non-scaling-stroke" />');
+      }
+      if (!drewZeroY && minY < 0 && maxY > 0) {
+        lines.push('<line x1="' + minX + '" y1="0" x2="' + maxX + '" y2="0" stroke="' + axisColor + '" stroke-width="0.5" vector-effect="non-scaling-stroke" />');
       }
       grid.innerHTML = lines.join('');
     }
@@ -168,6 +192,7 @@ object SvgHtmlTemplate {
           parsedSvg.removeAttribute('width');
           parsedSvg.removeAttribute('height');
           parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+          parsedSvg.style.background = 'transparent';
 
           var stage = document.getElementById('svg-stage');
           stage.innerHTML = '';

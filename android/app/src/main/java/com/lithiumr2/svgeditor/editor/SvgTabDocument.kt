@@ -5,8 +5,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import java.util.UUID
 
-// Cada pestaña conserva de forma aislada su URI, contenido, historial Undo/Redo
-// y líneas plegadas para que alternar archivos no pierda contexto ni historial.
+// Cada pestaña mantiene en memoria el documento activo, su URI dentro de la carpeta SAF,
+// las líneas plegadas y un historial Undo/Redo acotado (máximo 75 pasos) que nunca se guarda en disco.
 data class SvgTabDocument(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -23,12 +23,13 @@ data class SvgTabDocument(
     fun canUndo(): Boolean = undoStack.isNotEmpty()
     fun canRedo(): Boolean = redoStack.isNotEmpty()
 
+    // Registra una edición en el historial en RAM y actualiza opcionalmente las líneas plegadas de forma atómica.
     fun applyEdit(next: TextFieldValue, nextFoldedLines: Set<Int>? = null): SvgTabDocument {
         val resolvedFolds = nextFoldedLines ?: foldedLines
         if (next.text == textFieldValue.text) {
             return copy(textFieldValue = next, foldedLines = resolvedFolds)
         }
-        val nextUndo = (undoStack + textFieldValue).takeLast(60)
+        val nextUndo = (undoStack + textFieldValue).takeLast(MAX_UNDO_STEPS)
         return copy(
             textFieldValue = next,
             undoStack = nextUndo,
@@ -43,7 +44,7 @@ data class SvgTabDocument(
         return copy(
             textFieldValue = prev,
             undoStack = undoStack.dropLast(1),
-            redoStack = (redoStack + textFieldValue).takeLast(60)
+            redoStack = (redoStack + textFieldValue).takeLast(MAX_UNDO_STEPS)
         )
     }
 
@@ -52,7 +53,7 @@ data class SvgTabDocument(
         val next = redoStack.last()
         return copy(
             textFieldValue = next,
-            undoStack = (undoStack + textFieldValue).takeLast(60),
+            undoStack = (undoStack + textFieldValue).takeLast(MAX_UNDO_STEPS),
             redoStack = redoStack.dropLast(1)
         )
     }
@@ -71,15 +72,19 @@ data class SvgTabDocument(
         return copy(foldedLines = foldedLines - lines)
     }
 
-    companion object {
-        fun starter(): SvgTabDocument = SvgTabDocument(
-            title = SvgTemplates.DEFAULT_FILE_NAME,
-            fileUri = null,
-            textFieldValue = TextFieldValue(
-                text = SvgTemplates.STARTER_TEMPLATE,
-                selection = TextRange(0)
-            ),
-            lastSavedText = SvgTemplates.STARTER_TEMPLATE
+    // Si el archivo cambió fuera de la app en la carpeta, sincroniza el texto de disco
+    // y limpia Undo/Redo en memoria para evitar deshacer contra un estado obsoleto.
+    fun syncExternalDiskUpdate(diskContent: String): SvgTabDocument {
+        return copy(
+            textFieldValue = TextFieldValue(text = diskContent, selection = TextRange(0)),
+            lastSavedText = diskContent,
+            undoStack = emptyList(),
+            redoStack = emptyList(),
+            foldedLines = emptySet()
         )
+    }
+
+    companion object {
+        const val MAX_UNDO_STEPS = 75
     }
 }

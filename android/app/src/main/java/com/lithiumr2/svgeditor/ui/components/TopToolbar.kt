@@ -24,12 +24,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
-// Barra superior única de 44 dp: menú lateral + nombre de archivo a la izquierda;
-// Deshacer, Rehacer, Herramientas/Capas y Guardar a la derecha.
+// Barra superior única de 44 dp: menú lateral + archivo/carpeta a la izquierda;
+// Deshacer, Rehacer, Herramientas/Capas y Guardar directo a la derecha.
 @Composable
 fun TopToolbar(
-    fileName: String,
+    title: String,
     isDirty: Boolean,
+    hasActiveTab: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     onToggleDrawer: () -> Unit,
@@ -58,8 +59,8 @@ fun TopToolbar(
             )
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = if (isDirty) "$fileName *" else fileName,
-                color = GrayPalette.TextPrimary,
+                text = if (hasActiveTab && isDirty) "$title *" else title,
+                color = if (hasActiveTab) GrayPalette.TextPrimary else GrayPalette.TextSecondary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -75,23 +76,25 @@ fun TopToolbar(
             ToolbarIconButton(
                 icon = EditorIcons.Undo,
                 contentDesc = "Deshacer",
-                enabled = canUndo,
+                enabled = hasActiveTab && canUndo,
                 onClick = onUndo
             )
             ToolbarIconButton(
                 icon = EditorIcons.Redo,
                 contentDesc = "Rehacer",
-                enabled = canRedo,
+                enabled = hasActiveTab && canRedo,
                 onClick = onRedo
             )
             ToolbarIconButton(
                 icon = EditorIcons.Layers,
                 contentDesc = "Herramientas y capas",
+                enabled = hasActiveTab,
                 onClick = onOpenToolsAndLayers
             )
             ToolbarIconButton(
                 icon = EditorIcons.SaveFile,
-                contentDesc = "Guardar .svg",
+                contentDesc = "Guardar en carpeta",
+                enabled = hasActiveTab,
                 onClick = onSave
             )
         }

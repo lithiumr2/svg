@@ -690,6 +690,8 @@ std::string formatSvgNative(const std::string& xml, bool minify) {
 
 } // namespace
 
+// Puntos de entrada JNI: JniUtf8Guard libera las cadenas UTF-8 de la JVM al salir del ámbito
+// y NewStringUTF devuelve la respuesta serializada en JSON sin retener punteros nativos.
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeAnalyzeSvg(
     JNIEnv* env,

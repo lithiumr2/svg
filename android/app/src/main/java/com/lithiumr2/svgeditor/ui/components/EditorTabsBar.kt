@@ -29,10 +29,12 @@ import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
+// Barra de pestañas de archivos abiertos; permite cerrar incluso la última pestaña
+// para regresar al estado vacío y crear nuevos .svg directamente en la carpeta.
 @Composable
 fun EditorTabsBar(
     tabs: List<SvgTabDocument>,
-    activeTabId: String,
+    activeTabId: String?,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onAddTab: () -> Unit
@@ -73,23 +75,19 @@ fun EditorTabsBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (tabs.size > 1) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable { onCloseTab(tab.id) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "×",
-                            color = GrayPalette.TextMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clickable { onCloseTab(tab.id) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "×",
+                        color = GrayPalette.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -97,17 +95,18 @@ fun EditorTabsBar(
         item {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .height(26.dp)
                     .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
                     .border(1.dp, GrayPalette.BorderSubtle, RoundedCornerShape(3.dp))
-                    .clickable(onClick = onAddTab),
+                    .clickable(onClick = onAddTab)
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "+",
+                    text = if (tabs.isEmpty()) "+ Nuevo SVG" else "+",
                     color = GrayPalette.TextPrimary,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                    fontSize = if (tabs.isEmpty()) 11.sp else 13.sp,
                     fontWeight = FontWeight.Medium
                 )
             }

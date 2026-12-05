@@ -22,6 +22,7 @@ data class EditorPreferences(
     val showGrid: Boolean = false,
     val gridStep: Int = 8,
     val showCenterAxes: Boolean = true,
+    val showSymmetryGuides: Boolean = false,
     val previewFraction: Float = 0.40f,
     val fontSizeSp: Int = 13,
     val tabWidth: Int = 2,
@@ -99,6 +100,7 @@ class PrivateSessionStore(context: Context) {
                 showGrid = prefsObj.optBoolean("showGrid", false),
                 gridStep = safeGridStep,
                 showCenterAxes = prefsObj.optBoolean("showCenterAxes", true),
+                showSymmetryGuides = prefsObj.optBoolean("showSymmetryGuides", false),
                 previewFraction = prefsObj.optDouble("previewFraction", 0.40)
                     .toFloat()
                     .coerceIn(0.18f, 0.70f),
@@ -176,6 +178,7 @@ class PrivateSessionStore(context: Context) {
             put("showGrid", p.showGrid)
             put("gridStep", p.gridStep)
             put("showCenterAxes", p.showCenterAxes)
+            put("showSymmetryGuides", p.showSymmetryGuides)
             put("previewFraction", p.previewFraction.toDouble())
             put("fontSizeSp", p.fontSizeSp)
             put("tabWidth", p.tabWidth)

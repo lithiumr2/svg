@@ -58,7 +58,9 @@ import androidx.lifecycle.LifecycleOwner
 import com.lithiumr2.svgeditor.editor.CanvasBackground
 import com.lithiumr2.svgeditor.editor.EditorPreferences
 import com.lithiumr2.svgeditor.editor.FoldRegion
+import com.lithiumr2.svgeditor.editor.HexColorSpan
 import com.lithiumr2.svgeditor.editor.SvgCodeTools
+import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.SvgLayerNode
 import com.lithiumr2.svgeditor.editor.SvgMetrics
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
@@ -69,8 +71,10 @@ import com.lithiumr2.svgeditor.editor.SvgValidator
 import com.lithiumr2.svgeditor.editor.ViewBoxBounds
 import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
+import com.lithiumr2.svgeditor.ui.components.ColorPickerDialog
 import com.lithiumr2.svgeditor.ui.components.EditorIcons
 import com.lithiumr2.svgeditor.ui.components.EditorTabsBar
+import com.lithiumr2.svgeditor.ui.components.FindReplaceBar
 import com.lithiumr2.svgeditor.ui.components.LayersSheet
 import com.lithiumr2.svgeditor.ui.components.NewTemplateDialog
 import com.lithiumr2.svgeditor.ui.components.ProjectDrawerContent
@@ -84,6 +88,11 @@ import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private data class ColorPickerTarget(
+    val replaceRange: TextRange,
+    val initialHex: String
+)
+
 @Composable
 fun SvgEditorScreen(
     isInitializing: Boolean,
@@ -94,6 +103,7 @@ fun SvgEditorScreen(
     folderNotice: String?,
     workspaceFolders: List<WorkspaceFolderNode>,
     workspaceFiles: List<WorkspaceSvgFile>,
+    workspaceColors: List<String>,
     expandedFolderUris: Set<String>,
     tabs: List<SvgTabDocument>,
     activeTab: SvgTabDocument?,
@@ -145,6 +155,7 @@ fun SvgEditorScreen(
     var metrics by remember { mutableStateOf(SvgMetrics()) }
     var layers by remember { mutableStateOf<List<SvgLayerNode>>(emptyList()) }
     var folds by remember { mutableStateOf<List<FoldRegion>>(emptyList()) }
+    var hexColors by remember { mutableStateOf<List<HexColorSpan>>(emptyList()) }
     var validationError by remember { mutableStateOf<SvgValidationResult.Invalid?>(null) }
 
     val canvasBg = remember(preferences.canvasBgId) {
@@ -157,6 +168,15 @@ fun SvgEditorScreen(
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showNewDialog by remember { mutableStateOf(false) }
+    var colorPickerTarget by remember { mutableStateOf<ColorPickerTarget?>(null) }
+
+    // Estado de Buscar y Reemplazar sobre la pestaña activa
+    var showFindReplace by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var matchCase by remember { mutableStateOf(false) }
+    var activeSearchIndex by remember { mutableIntStateOf(0) }
+
     var scrollRequestSeq by remember { mutableIntStateOf(0) }
     var scrollToLineRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
@@ -205,7 +225,7 @@ fun SvgEditorScreen(
         }
     }
 
-    // Análisis estructural (C++ nativo o alternativa Kotlin) con debounce configurable.
+    // Análisis estructural y escaneo de colores hex (C++ nativo o alternativa Kotlin) con debounce configurable.
     LaunchedEffect(
         activeTab?.id,
         activeTab?.textFieldValue?.text,
@@ -217,6 +237,7 @@ fun SvgEditorScreen(
             metrics = SvgMetrics()
             layers = emptyList()
             folds = emptyList()
+            hexColors = emptyList()
             validationError = null
             return@LaunchedEffect
         }
@@ -228,14 +249,46 @@ fun SvgEditorScreen(
                 metrics = result.metrics
                 layers = result.layers
                 folds = result.folds
+                hexColors = result.hexColors
                 validationError = null
             }
             is SvgValidationResult.Invalid -> {
                 metrics = result.metrics
                 layers = result.layers
                 folds = result.folds
+                hexColors = result.hexColors
                 validationError = result
             }
+        }
+    }
+
+    // Combina los colores usados en el documento abierto con los de la carpeta para acceso en un toque.
+    val activeDocumentColors = remember(hexColors) {
+        hexColors
+            .map { SvgColorUtils.toCompactDisplayHex(it.normalizedRgbaHex) }
+            .distinctBy { it.lowercase() }
+    }
+    val projectPalette = remember(activeDocumentColors, workspaceColors) {
+        (activeDocumentColors + workspaceColors)
+            .distinctBy { it.lowercase() }
+            .take(24)
+    }
+
+    val activeHexAtCursor = remember(hexColors, activeTab?.textFieldValue?.selection) {
+        val caret = activeTab?.textFieldValue?.selection?.start ?: return@remember null
+        hexColors.firstOrNull { caret in it.startOffset..it.endOffset }
+    }
+
+    val searchMatches = remember(activeTab?.textFieldValue?.text, findQuery, matchCase) {
+        val text = activeTab?.textFieldValue?.text ?: return@remember emptyList()
+        SvgCodeTools.findAllMatches(text, findQuery, matchCase)
+    }
+
+    LaunchedEffect(searchMatches.size) {
+        if (searchMatches.isEmpty()) {
+            activeSearchIndex = 0
+        } else if (activeSearchIndex >= searchMatches.size) {
+            activeSearchIndex = 0
         }
     }
 
@@ -271,34 +324,81 @@ fun SvgEditorScreen(
         insertAtCaret(shortcut.snippet, shortcut.cursorOffsetFromEnd)
     }
 
-    fun jumpToLine(lineNumber: Int) {
+    // Salta exactamente a (línea, columna) expandiendo cualquier bloque plegado que la envuelva.
+    fun jumpToLineAndCol(lineNumber: Int, colNumber: Int = 1, selectionLength: Int = 0) {
         val cur = latestActiveTab ?: return
+        val targetLine = lineNumber.coerceAtLeast(1)
         val enclosingFolds = folds
-            .filter { lineNumber > it.startLine && lineNumber <= it.endLine }
+            .filter { targetLine > it.startLine && targetLine <= it.endLine }
             .map { it.startLine }
             .toSet()
 
         val text = cur.textFieldValue.text
         var currentLine = 1
-        var offset = 0
-        while (offset < text.length && currentLine < lineNumber) {
-            if (text[offset] == '\n') currentLine++
-            offset++
+        var lineStart = 0
+        while (lineStart < text.length && currentLine < targetLine) {
+            if (text[lineStart] == '\n') currentLine++
+            lineStart++
         }
-        while (offset < text.length && text[offset] == ' ') {
-            offset++
+        val nextNl = text.indexOf('\n', lineStart)
+        val lineEnd = if (nextNl == -1) text.length else nextNl
+
+        val offset = if (colNumber <= 1 && selectionLength == 0) {
+            var indentPos = lineStart
+            while (indentPos < lineEnd && text[indentPos] == ' ') indentPos++
+            indentPos
+        } else {
+            (lineStart + (colNumber - 1).coerceAtLeast(0)).coerceIn(lineStart, lineEnd)
         }
+        val endOffset = (offset + selectionLength).coerceIn(offset, text.length)
+
         latestOnUpdateTab(
             cur.expandFolds(enclosingFolds).copy(
                 textFieldValue = cur.textFieldValue.copy(
-                    selection = TextRange(offset),
+                    selection = TextRange(offset, endOffset),
                     composition = null
                 )
             )
         )
         scrollRequestSeq++
-        scrollToLineRequest = lineNumber to scrollRequestSeq
+        scrollToLineRequest = targetLine to scrollRequestSeq
         editorFocusRequester.requestFocus()
+    }
+
+    fun jumpToOffsetRange(range: TextRange) {
+        val cur = latestActiveTab ?: return
+        val text = cur.textFieldValue.text
+        val safeStart = range.min.coerceIn(0, text.length)
+        val before = text.substring(0, safeStart)
+        val lineNum = before.count { it == '\n' } + 1
+        val lastNl = before.lastIndexOf('\n')
+        val colNum = if (lastNl == -1) safeStart + 1 else safeStart - lastNl
+        jumpToLineAndCol(lineNum, colNum, (range.max - range.min).coerceAtLeast(0))
+    }
+
+    fun openColorPickerAtCursor() {
+        val cur = latestActiveTab ?: return
+        val tfv = cur.textFieldValue
+        val span = activeHexAtCursor
+        if (span != null) {
+            colorPickerTarget = ColorPickerTarget(
+                replaceRange = TextRange(span.startOffset, span.endOffset),
+                initialHex = span.raw
+            )
+            return
+        }
+        val selMin = tfv.selection.min.coerceIn(0, tfv.text.length)
+        val selMax = tfv.selection.max.coerceIn(0, tfv.text.length)
+        val selected = tfv.text.substring(selMin, selMax)
+        val initial = if (SvgColorUtils.normalizeToRgbaHex(selected) != null) {
+            selected
+        } else {
+            projectPalette.firstOrNull() ?: "#E0E0E0"
+        }
+        colorPickerTarget = ColorPickerTarget(
+            replaceRange = TextRange(selMin, selMax),
+            initialHex = initial
+        )
     }
 
     ModalNavigationDrawer(
@@ -396,6 +496,7 @@ fun SvgEditorScreen(
                             showGrid = showGrid,
                             gridStep = preferences.gridStep,
                             showCenterAxes = preferences.showCenterAxes,
+                            showSymmetryGuides = preferences.showSymmetryGuides,
                             onCycleBackground = {
                                 onUpdatePreferences(
                                     latestPreferences.copy(canvasBgId = canvasBg.next().id)
@@ -404,6 +505,13 @@ fun SvgEditorScreen(
                             onToggleGrid = {
                                 onUpdatePreferences(
                                     latestPreferences.copy(showGrid = !showGrid)
+                                )
+                            },
+                            onToggleSymmetryGuides = {
+                                onUpdatePreferences(
+                                    latestPreferences.copy(
+                                        showSymmetryGuides = !latestPreferences.showSymmetryGuides
+                                    )
                                 )
                             },
                             modifier = Modifier
@@ -455,11 +563,87 @@ fun SvgEditorScreen(
                             onAddTab = { onCreateFileInFolder(null, rootUri) }
                         )
 
+                        if (showFindReplace) {
+                            FindReplaceBar(
+                                findQuery = findQuery,
+                                replaceQuery = replaceQuery,
+                                matchCase = matchCase,
+                                matchCount = searchMatches.size,
+                                activeMatchIndex = activeSearchIndex,
+                                onFindQueryChange = { q ->
+                                    findQuery = q
+                                    activeSearchIndex = 0
+                                },
+                                onReplaceQueryChange = { replaceQuery = it },
+                                onToggleMatchCase = {
+                                    matchCase = !matchCase
+                                    activeSearchIndex = 0
+                                },
+                                onPrevMatch = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        val prevIdx = if (activeSearchIndex <= 0) {
+                                            searchMatches.lastIndex
+                                        } else {
+                                            activeSearchIndex - 1
+                                        }
+                                        activeSearchIndex = prevIdx
+                                        jumpToOffsetRange(searchMatches[prevIdx])
+                                    }
+                                },
+                                onNextMatch = {
+                                    if (searchMatches.isNotEmpty()) {
+                                        val nextIdx = (activeSearchIndex + 1) % searchMatches.size
+                                        activeSearchIndex = nextIdx
+                                        jumpToOffsetRange(searchMatches[nextIdx])
+                                    }
+                                },
+                                onReplaceOne = {
+                                    val cur = latestActiveTab ?: return@FindReplaceBar
+                                    if (searchMatches.isEmpty()) return@FindReplaceBar
+                                    val idx = activeSearchIndex.coerceIn(0, searchMatches.lastIndex)
+                                    val range = searchMatches[idx]
+                                    val text = cur.textFieldValue.text
+                                    val updated = buildString {
+                                        append(text, 0, range.min)
+                                        append(replaceQuery)
+                                        append(text, range.max, text.length)
+                                    }
+                                    val caret = (range.min + replaceQuery.length).coerceIn(0, updated.length)
+                                    latestOnUpdateTab(
+                                        cur.applyEdit(TextFieldValue(updated, TextRange(caret)))
+                                    )
+                                },
+                                onReplaceAll = {
+                                    val cur = latestActiveTab ?: return@FindReplaceBar
+                                    if (searchMatches.isEmpty() || findQuery.isEmpty()) return@FindReplaceBar
+                                    val text = cur.textFieldValue.text
+                                    val updated = buildString(text.length) {
+                                        var last = 0
+                                        for (m in searchMatches) {
+                                            append(text, last, m.min)
+                                            append(replaceQuery)
+                                            last = m.max
+                                        }
+                                        append(text, last, text.length)
+                                    }
+                                    latestOnUpdateTab(
+                                        cur.applyEdit(TextFieldValue(updated, TextRange(0)))
+                                    )
+                                    activeSearchIndex = 0
+                                },
+                                onClose = { showFindReplace = false }
+                            )
+                        }
+
                         key(activeTab.id) {
                             SvgCodeEditor(
                                 value = activeTab.textFieldValue,
                                 folds = folds,
                                 foldedLines = activeTab.foldedLines,
+                                hexColors = hexColors,
+                                projectPalette = projectPalette,
+                                searchMatches = if (showFindReplace) searchMatches else emptyList(),
+                                activeSearchIndex = activeSearchIndex,
                                 fontSizeSp = preferences.fontSizeSp,
                                 wordWrap = preferences.wordWrap,
                                 showLineNumbers = preferences.showLineNumbers,
@@ -473,6 +657,18 @@ fun SvgEditorScreen(
                                         latestActiveTab?.toggleFold(startLine) ?: return@SvgCodeEditor
                                     )
                                 },
+                                onClickHexColor = { span ->
+                                    colorPickerTarget = ColorPickerTarget(
+                                        replaceRange = TextRange(span.startOffset, span.endOffset),
+                                        initialHex = span.raw
+                                    )
+                                },
+                                onOpenColorPickerAt = { range, initialHex ->
+                                    colorPickerTarget = ColorPickerTarget(
+                                        replaceRange = range,
+                                        initialHex = initialHex
+                                    )
+                                },
                                 scrollToLineRequest = scrollToLineRequest,
                                 focusRequester = editorFocusRequester,
                                 modifier = Modifier
@@ -483,12 +679,22 @@ fun SvgEditorScreen(
                     }
                 }
 
-                // Franja inferior de diagnóstico XML, estado de guardado, motor activo y cursor
+                // Franja inferior de diagnóstico XML (tocable para saltar al error), estado de guardado y cursor
                 HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(GrayPalette.BgRoot)
+                        .then(
+                            if (validationError != null) {
+                                Modifier.clickable {
+                                    val err = validationError ?: return@clickable
+                                    jumpToLineAndCol(err.line, err.col)
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -497,7 +703,7 @@ fun SvgEditorScreen(
                         saveErrorNotice != null -> saveErrorNotice
                         statusNotice != null -> statusNotice
                         validationError != null ->
-                            "Error en (${validationError!!.line}, ${validationError!!.col}): ${validationError!!.message}"
+                            "Error (${validationError!!.line}:${validationError!!.col}): ${validationError!!.message} · Ir"
                         isSaving -> "Guardando en carpeta…"
                         activeTab.isDirty && !preferences.autosaveEnabled -> "Modificado · autoguardado desactivado"
                         activeTab.isDirty -> "Guardando en carpeta…"
@@ -527,10 +733,90 @@ fun SvgEditorScreen(
 
                 ShortcutKeyboardBar(
                     tabWidth = preferences.tabWidth,
+                    activeHexAtCursor = activeHexAtCursor,
+                    isFindOpen = showFindReplace,
+                    onMoveLeft = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.moveCursorHorizontal(cur.textFieldValue, -1))
+                        )
+                    },
+                    onMoveRight = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.moveCursorHorizontal(cur.textFieldValue, 1))
+                        )
+                    },
+                    onMoveUp = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.moveCursorVertical(cur.textFieldValue, -1))
+                        )
+                    },
+                    onMoveDown = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.moveCursorVertical(cur.textFieldValue, 1))
+                        )
+                    },
+                    onSelectWord = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.selectWordOrAttribute(cur.textFieldValue))
+                        )
+                    },
+                    onSelectLine = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.selectCurrentLine(cur.textFieldValue))
+                        )
+                    },
+                    onExpandSelection = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.copy(textFieldValue = SvgCodeTools.expandSelection(cur.textFieldValue))
+                        )
+                    },
+                    onDuplicateLine = {
+                        val cur = latestActiveTab ?: return@ShortcutKeyboardBar
+                        latestOnUpdateTab(
+                            cur.applyEdit(SvgCodeTools.duplicateCurrentLine(cur.textFieldValue))
+                        )
+                    },
+                    onPickColor = ::openColorPickerAtCursor,
+                    onToggleFind = { showFindReplace = !showFindReplace },
                     onInsert = ::insertShortcut
                 )
             }
         }
+    }
+
+    val activeColorTarget = colorPickerTarget
+    if (activeColorTarget != null && activeTab != null) {
+        ColorPickerDialog(
+            initialHex = activeColorTarget.initialHex,
+            projectPalette = projectPalette,
+            onApply = { chosenHex ->
+                val cur = latestActiveTab
+                if (cur != null) {
+                    val text = cur.textFieldValue.text
+                    val start = activeColorTarget.replaceRange.min.coerceIn(0, text.length)
+                    val end = activeColorTarget.replaceRange.max.coerceIn(start, text.length)
+                    val updated = buildString(text.length + chosenHex.length) {
+                        append(text, 0, start)
+                        append(chosenHex)
+                        append(text, end, text.length)
+                    }
+                    val caret = (start + chosenHex.length).coerceIn(0, updated.length)
+                    latestOnUpdateTab(
+                        cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caret)))
+                    )
+                    editorFocusRequester.requestFocus()
+                }
+                colorPickerTarget = null
+            },
+            onDismiss = { colorPickerTarget = null }
+        )
     }
 
     if (showSettingsSheet) {
@@ -597,6 +883,14 @@ fun SvgEditorScreen(
                 showLayersSheet = false
                 showNewDialog = true
             },
+            onOpenFindReplace = {
+                showLayersSheet = false
+                showFindReplace = true
+            },
+            onOpenColorPicker = {
+                showLayersSheet = false
+                openColorPickerAtCursor()
+            },
             onCopyAll = {
                 val cur = latestActiveTab ?: return@LayersSheet
                 onCopyText(cur.textFieldValue.text, "SVG copiado al portapapeles")
@@ -604,7 +898,7 @@ fun SvgEditorScreen(
             },
             onSelectLayer = { node ->
                 showLayersSheet = false
-                jumpToLine(node.startLine)
+                jumpToLineAndCol(node.startLine)
             },
             onToggleVisibility = { node ->
                 val cur = latestActiveTab ?: return@LayersSheet

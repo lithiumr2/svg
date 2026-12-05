@@ -188,10 +188,21 @@ fun SettingsSheet(
                 )
 
                 SettingToggleRow(
-                    label = "Ejes centrales (0,0) y guías",
+                    label = "Ejes de origen (0,0)",
                     checked = preferences.showCenterAxes,
                     onToggle = {
                         onUpdatePreferences(preferences.copy(showCenterAxes = !preferences.showCenterAxes))
+                    }
+                )
+
+                SettingToggleRow(
+                    label = "Guías de centro / simetría",
+                    subtitle = "Líneas medias del viewBox y cruz central",
+                    checked = preferences.showSymmetryGuides,
+                    onToggle = {
+                        onUpdatePreferences(
+                            preferences.copy(showSymmetryGuides = !preferences.showSymmetryGuides)
+                        )
                     }
                 )
 

@@ -20,7 +20,8 @@ sealed interface SvgValidationResult {
         val viewBox: ViewBoxBounds,
         val metrics: SvgMetrics,
         val layers: List<SvgLayerNode>,
-        val folds: List<FoldRegion>
+        val folds: List<FoldRegion>,
+        val hexColors: List<HexColorSpan>
     ) : SvgValidationResult
 
     data class Invalid(
@@ -29,7 +30,8 @@ sealed interface SvgValidationResult {
         val message: String,
         val metrics: SvgMetrics,
         val layers: List<SvgLayerNode>,
-        val folds: List<FoldRegion>
+        val folds: List<FoldRegion>,
+        val hexColors: List<HexColorSpan>
     ) : SvgValidationResult
 }
 
@@ -50,7 +52,8 @@ object SvgValidator {
                     viewBox = analysis.viewBox,
                     metrics = analysis.metrics,
                     layers = analysis.layers,
-                    folds = analysis.folds
+                    folds = analysis.folds,
+                    hexColors = analysis.hexColors
                 )
             } else {
                 SvgValidationResult.Invalid(
@@ -59,11 +62,20 @@ object SvgValidator {
                     message = analysis.errorMessage.ifBlank { "Sintaxis XML incompleta" },
                     metrics = analysis.metrics,
                     layers = analysis.layers,
-                    folds = analysis.folds
+                    folds = analysis.folds,
+                    hexColors = analysis.hexColors
                 )
             }
         }
         return analyzeKotlinFallback(raw)
+    }
+
+    fun scanHexColors(source: String, useNativeEngine: Boolean = true): List<HexColorSpan> {
+        return if (useNativeEngine) {
+            SvgNativeBridge.scanHexColors(source)
+        } else {
+            SvgColorUtils.scanHexColors(source)
+        }
     }
 
     fun format(
@@ -335,11 +347,20 @@ object SvgValidator {
             lineCount = line,
             byteCount = xml.toByteArray(Charsets.UTF_8).size
         )
+        val hexColors = SvgColorUtils.scanHexColors(xml)
 
         return if (valid) {
-            SvgValidationResult.Valid(xml.trim(), viewBox, metrics, layers, folds)
+            SvgValidationResult.Valid(xml.trim(), viewBox, metrics, layers, folds, hexColors)
         } else {
-            SvgValidationResult.Invalid(errorLine, errorCol, errorMsg.ifBlank { "Sintaxis XML incompleta" }, metrics, layers, folds)
+            SvgValidationResult.Invalid(
+                errorLine,
+                errorCol,
+                errorMsg.ifBlank { "Sintaxis XML incompleta" },
+                metrics,
+                layers,
+                folds,
+                hexColors
+            )
         }
     }
 

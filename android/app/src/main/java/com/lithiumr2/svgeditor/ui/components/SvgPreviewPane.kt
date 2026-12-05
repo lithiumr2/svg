@@ -46,8 +46,10 @@ fun SvgPreviewPane(
     showGrid: Boolean,
     gridStep: Int,
     showCenterAxes: Boolean,
+    showSymmetryGuides: Boolean,
     onCycleBackground: () -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleSymmetryGuides: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -59,15 +61,16 @@ fun SvgPreviewPane(
     val latestGrid by rememberUpdatedState(showGrid)
     val latestGridStep by rememberUpdatedState(gridStep)
     val latestCenterAxes by rememberUpdatedState(showCenterAxes)
+    val latestSymmetry by rememberUpdatedState(showSymmetryGuides)
 
     fun pushToWebView(wv: WebView) {
         val b64 = Base64.encodeToString(latestSvg.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val vb = latestViewBox
-        val js = "window.updateSvg('$b64', ${vb.minX}, ${vb.minY}, ${vb.width}, ${vb.height}, '${latestBg.id}', $latestGrid, $latestGridStep, $latestCenterAxes);"
+        val js = "window.updateSvg('$b64', ${vb.minX}, ${vb.minY}, ${vb.width}, ${vb.height}, '${latestBg.id}', $latestGrid, $latestGridStep, $latestCenterAxes, $latestSymmetry);"
         wv.evaluateJavascript(js, null)
     }
 
-    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, gridStep, showCenterAxes, isShellReady) {
+    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, gridStep, showCenterAxes, showSymmetryGuides, isShellReady) {
         val wv = webViewRef
         if (wv != null && isShellReady) {
             pushToWebView(wv)
@@ -147,6 +150,21 @@ fun SvgPreviewPane(
                 Text(
                     text = if (showGrid) "Grid $gridStep" else "Grid",
                     color = if (showGrid) GrayPalette.TextBright else GrayPalette.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
+
+            CornerControlChip(active = showSymmetryGuides, onClick = onToggleSymmetryGuides) {
+                Icon(
+                    imageVector = EditorIcons.SymmetryCenter,
+                    contentDescription = "Centro / Simetría",
+                    tint = if (showSymmetryGuides) GrayPalette.TextBright else GrayPalette.TextSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Centro",
+                    color = if (showSymmetryGuides) GrayPalette.TextBright else GrayPalette.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp
                 )

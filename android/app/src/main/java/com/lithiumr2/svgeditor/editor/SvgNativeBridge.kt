@@ -1,5 +1,6 @@
 package com.lithiumr2.svgeditor.editor
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class SvgLayerNode(
@@ -33,11 +34,13 @@ data class NativeSvgAnalysis(
     val metrics: SvgMetrics,
     val viewBox: ViewBoxBounds,
     val layers: List<SvgLayerNode>,
-    val folds: List<FoldRegion>
+    val folds: List<FoldRegion>,
+    val hexColors: List<HexColorSpan>
 )
 
 // Puente JNI hacia el motor nativo C++ "svgengine".
 // Carga la librería compartida .so una sola vez y traduce cadenas JSON/XML entre C++ y Kotlin.
+// Las funciones `external fun` enlazan directamente con los símbolos C++ `Java_..._SvgNativeBridge_*`.
 object SvgNativeBridge {
     init {
         System.loadLibrary("svgengine")
@@ -47,6 +50,7 @@ object SvgNativeBridge {
     private external fun nativeFormatSvg(svgCode: String, minify: Boolean): String
     private external fun nativeFormatSvgWithIndent(svgCode: String, minify: Boolean, indentWidth: Int): String
     private external fun nativeCleanSvgCopy(svgCode: String, indentWidth: Int): String
+    private external fun nativeScanHexColors(svgCode: String): String
 
     fun analyze(svgCode: String): NativeSvgAnalysis {
         val rawJson = nativeAnalyzeSvg(svgCode)
@@ -93,6 +97,8 @@ object SvgNativeBridge {
             }
         }
 
+        val hexColors = parseHexArray(root.optJSONArray("hexColors"))
+
         return NativeSvgAnalysis(
             valid = root.getBoolean("valid"),
             errorLine = root.optInt("errorLine", 1),
@@ -105,8 +111,33 @@ object SvgNativeBridge {
             ),
             viewBox = viewBox,
             layers = layers,
-            folds = folds
+            folds = folds,
+            hexColors = hexColors
         )
+    }
+
+    fun scanHexColors(svgCode: String): List<HexColorSpan> {
+        val raw = nativeScanHexColors(svgCode)
+        return parseHexArray(JSONArray(raw))
+    }
+
+    private fun parseHexArray(arr: JSONArray?): List<HexColorSpan> {
+        if (arr == null) return emptyList()
+        val list = ArrayList<HexColorSpan>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            list.add(
+                HexColorSpan(
+                    raw = item.getString("raw"),
+                    normalizedRgbaHex = item.getString("normalized"),
+                    startOffset = item.getInt("startOffset"),
+                    endOffset = item.getInt("endOffset"),
+                    line = item.getInt("line"),
+                    hasExplicitAlpha = item.optBoolean("hasAlpha", false)
+                )
+            )
+        }
+        return list
     }
 
     fun format(svgCode: String, minify: Boolean, indentWidth: Int = 2): String {

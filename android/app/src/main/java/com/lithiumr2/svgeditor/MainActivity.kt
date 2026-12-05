@@ -25,6 +25,7 @@ import com.lithiumr2.svgeditor.editor.FolderSessionCache
 import com.lithiumr2.svgeditor.editor.PrivateAppState
 import com.lithiumr2.svgeditor.editor.PrivateSessionStore
 import com.lithiumr2.svgeditor.editor.ProjectWorkspace
+import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.editor.SvgTemplates
 import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
@@ -74,6 +75,7 @@ class MainActivity : ComponentActivity() {
                 var folderNotice by remember { mutableStateOf<String?>(null) }
                 var workspaceFolders by remember { mutableStateOf<List<WorkspaceFolderNode>>(emptyList()) }
                 var workspaceFiles by remember { mutableStateOf<List<WorkspaceSvgFile>>(emptyList()) }
+                var workspaceColors by remember { mutableStateOf<List<String>>(emptyList()) }
                 var expandedFolderUris by remember { mutableStateOf<Set<String>>(emptySet()) }
 
                 var tabs by remember { mutableStateOf<List<SvgTabDocument>>(emptyList()) }
@@ -128,6 +130,33 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                // Escanea colores hexadecimales únicos de la carpeta en Dispatchers.IO para el selector rápido.
+                fun collectWorkspacePalette(files: List<WorkspaceSvgFile>): List<String> {
+                    val unique = LinkedHashMap<String, String>()
+                    for (entry in files.take(60)) {
+                        val content = workspace.readText(entry.documentUri) ?: continue
+                        val spans = SvgColorUtils.scanHexColors(content)
+                        for (span in spans) {
+                            val compact = SvgColorUtils.toCompactDisplayHex(span.normalizedRgbaHex)
+                            val key = compact.lowercase()
+                            if (!unique.containsKey(key)) {
+                                unique[key] = compact
+                                if (unique.size >= 24) return unique.values.toList()
+                            }
+                        }
+                    }
+                    return unique.values.toList()
+                }
+
+                fun refreshWorkspacePaletteAsync(files: List<WorkspaceSvgFile>) {
+                    ioScope.launch {
+                        val palette = collectWorkspacePalette(files)
+                        withContext(Dispatchers.Main) {
+                            workspaceColors = palette
+                        }
+                    }
+                }
+
                 fun applySnapshot(snapshot: WorkspaceTreeSnapshot) {
                     rootDocUri = snapshot.rootUri
                     workspaceFolders = snapshot.folders
@@ -141,6 +170,7 @@ class MainActivity : ComponentActivity() {
                     folderPath = null
                     workspaceFolders = emptyList()
                     workspaceFiles = emptyList()
+                    workspaceColors = emptyList()
                     expandedFolderUris = emptySet()
                     tabs = emptyList()
                     activeTabId = null
@@ -207,6 +237,7 @@ class MainActivity : ComponentActivity() {
                         val restoredActiveId = restoredTabs.firstOrNull {
                             it.fileUri?.toString() == session?.activeFileUri
                         }?.id ?: restoredTabs.firstOrNull()?.id
+                        val palette = collectWorkspacePalette(snapshot.files)
 
                         withContext(Dispatchers.Main) {
                             folderUri = treeUri
@@ -214,6 +245,7 @@ class MainActivity : ComponentActivity() {
                             folderPath = displayPath
                             folderNotice = null
                             applySnapshot(snapshot)
+                            workspaceColors = palette
                             expandedFolderUris = restoredExpanded
                             tabs = restoredTabs
                             activeTabId = restoredActiveId
@@ -269,8 +301,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        val palette = collectWorkspacePalette(snapshot.files)
+
                         withContext(Dispatchers.Main) {
                             applySnapshot(snapshot)
+                            workspaceColors = palette
                             if (removedTabIds.isNotEmpty() ||
                                 reloadedFromDisk.isNotEmpty() ||
                                 baselineSynced.isNotEmpty()
@@ -352,6 +387,7 @@ class MainActivity : ComponentActivity() {
                                     return@withContext
                                 }
                                 applySnapshot(refreshed)
+                                refreshWorkspacePaletteAsync(refreshed.files)
                                 if (savedSnapshots.isNotEmpty()) {
                                     tabs = tabs.map { cur ->
                                         val saved = savedSnapshots[cur.id]
@@ -397,6 +433,7 @@ class MainActivity : ComponentActivity() {
                     folderNotice = folderNotice,
                     workspaceFolders = workspaceFolders,
                     workspaceFiles = workspaceFiles,
+                    workspaceColors = workspaceColors,
                     expandedFolderUris = expandedFolderUris,
                     tabs = tabs,
                     activeTab = activeTab,

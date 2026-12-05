@@ -134,15 +134,15 @@ object SvgHtmlTemplate {
       wrap.style.height = Math.round(h) + 'px';
     }
 
-    // Dibuja la cuadrícula según el paso en unidades viewBox (1, 4, 8 o 16)
-    // y los ejes centrales / origen (0,0) cuando están habilitados.
-    function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes) {
+    // Dibuja la cuadrícula según el paso en unidades viewBox (1, 4, 8 o 16),
+    // los ejes de origen (0,0) y las guías centrales / simetría del viewBox.
+    function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes, showSymmetry) {
       var grid = document.getElementById('grid-overlay');
       grid.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
       var strokeColor = isLight ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.11)';
       var majorColor = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.20)';
       var axisColor = isLight ? 'rgba(0,0,0,0.34)' : 'rgba(255,255,255,0.32)';
-      var centerGuideColor = isLight ? 'rgba(0,0,0,0.20)' : 'rgba(255,255,255,0.18)';
+      var symColor = isLight ? 'rgba(0,0,0,0.42)' : 'rgba(255,255,255,0.40)';
 
       var lines = [];
       var maxX = minX + vw;
@@ -176,14 +176,6 @@ object SvgHtmlTemplate {
       }
 
       if (showAxes) {
-        var midX = minX + vw / 2;
-        var midY = minY + vh / 2;
-        if (Math.abs(midX) > 1e-6) {
-          lines.push('<line x1="' + midX + '" y1="' + minY + '" x2="' + midX + '" y2="' + maxY + '" stroke="' + centerGuideColor + '" stroke-width="0.45" stroke-dasharray="2,2" vector-effect="non-scaling-stroke" />');
-        }
-        if (Math.abs(midY) > 1e-6) {
-          lines.push('<line x1="' + minX + '" y1="' + midY + '" x2="' + maxX + '" y2="' + midY + '" stroke="' + centerGuideColor + '" stroke-width="0.45" stroke-dasharray="2,2" vector-effect="non-scaling-stroke" />');
-        }
         if (minX <= 0 && maxX >= 0) {
           lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
         }
@@ -192,13 +184,23 @@ object SvgHtmlTemplate {
         }
       }
 
+      if (showSymmetry) {
+        var midX = minX + vw / 2;
+        var midY = minY + vh / 2;
+        var arm = Math.min(vw, vh) * 0.04;
+        lines.push('<line x1="' + midX + '" y1="' + minY + '" x2="' + midX + '" y2="' + maxY + '" stroke="' + symColor + '" stroke-width="0.7" stroke-dasharray="3,2.5" vector-effect="non-scaling-stroke" />');
+        lines.push('<line x1="' + minX + '" y1="' + midY + '" x2="' + maxX + '" y2="' + midY + '" stroke="' + symColor + '" stroke-width="0.7" stroke-dasharray="3,2.5" vector-effect="non-scaling-stroke" />');
+        lines.push('<line x1="' + (midX - arm) + '" y1="' + midY + '" x2="' + (midX + arm) + '" y2="' + midY + '" stroke="' + symColor + '" stroke-width="1.1" vector-effect="non-scaling-stroke" />');
+        lines.push('<line x1="' + midX + '" y1="' + (midY - arm) + '" x2="' + midX + '" y2="' + (midY + arm) + '" stroke="' + symColor + '" stroke-width="1.1" vector-effect="non-scaling-stroke" />');
+      }
+
       grid.innerHTML = lines.join('');
     }
 
     window.__lastState = null;
 
-    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes) {
-      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes];
+    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry) {
+      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry];
       document.body.className = 'bg-' + bgMode;
       sizeFrame(vw, vh);
 
@@ -229,8 +231,8 @@ object SvgHtmlTemplate {
       }
 
       var grid = document.getElementById('grid-overlay');
-      if (showGrid || showAxes) {
-        renderGrid(minX, minY, vw, vh, bgMode === 'light', !!showGrid, gridStep, !!showAxes);
+      if (showGrid || showAxes || showSymmetry) {
+        renderGrid(minX, minY, vw, vh, bgMode === 'light', !!showGrid, gridStep, !!showAxes, !!showSymmetry);
         grid.classList.add('visible');
       } else {
         grid.classList.remove('visible');

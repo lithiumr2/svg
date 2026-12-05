@@ -3,6 +3,7 @@ package com.lithiumr2.svgeditor.editor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
@@ -19,6 +20,9 @@ object SvgSyntaxHighlighter {
     private val ColorComment = Color(0xFF5C5C5C)     // Comentarios XML
     private val ColorRegion = Color(0xFF90A4AE)      // Directivas #region / #endregion
     private val ColorText = Color(0xFFE0E0E0)
+    private val ColorTagMatchBg = Color(0xFF2B2B2B)
+    private val ColorSearchBg = Color(0xFF2D2D2D)
+    private val ColorSearchActiveBg = Color(0xFF4A4A4A)
 
     private fun isIdentStart(c: Char): Boolean =
         c in 'A'..'Z' || c in 'a'..'z' || c == '_'
@@ -26,7 +30,12 @@ object SvgSyntaxHighlighter {
     private fun isIdentPart(c: Char): Boolean =
         isIdentStart(c) || c in '0'..'9' || c == ':' || c == '.' || c == '-'
 
-    fun highlight(source: String): AnnotatedString {
+    fun highlight(
+        source: String,
+        matchingTagRanges: List<TextRange> = emptyList(),
+        searchMatches: List<TextRange> = emptyList(),
+        activeSearchIndex: Int = -1
+    ): AnnotatedString {
         if (source.isEmpty()) return AnnotatedString("")
 
         val len = source.length
@@ -134,13 +143,52 @@ object SvgSyntaxHighlighter {
             }
         }
 
+        // Resaltado sutil de par de etiquetas apertura/cierre (<g> ↔ </g>)
+        for (range in matchingTagRanges) {
+            safeStyle(
+                SpanStyle(
+                    background = ColorTagMatchBg,
+                    color = Color(0xFFFFFFFF),
+                    fontWeight = FontWeight.SemiBold
+                ),
+                range.min,
+                range.max
+            )
+        }
+
+        // Resaltado de coincidencias de Buscar y Reemplazar
+        searchMatches.forEachIndexed { idx, range ->
+            val isActive = idx == activeSearchIndex
+            safeStyle(
+                SpanStyle(
+                    background = if (isActive) ColorSearchActiveBg else ColorSearchBg,
+                    color = Color(0xFFFFFFFF),
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal
+                ),
+                range.min,
+                range.max
+            )
+        }
+
         return builder.toAnnotatedString()
     }
 }
 
-class SvgSyntaxHighlightVisualTransformation : VisualTransformation {
+class SvgSyntaxHighlightVisualTransformation(
+    private val matchingTagRanges: List<TextRange> = emptyList(),
+    private val searchMatches: List<TextRange> = emptyList(),
+    private val activeSearchIndex: Int = -1
+) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         // Contrato estricto 1:1: mismo texto base y OffsetMapping.Identity.
-        return TransformedText(SvgSyntaxHighlighter.highlight(text.text), OffsetMapping.Identity)
+        return TransformedText(
+            SvgSyntaxHighlighter.highlight(
+                source = text.text,
+                matchingTagRanges = matchingTagRanges,
+                searchMatches = searchMatches,
+                activeSearchIndex = activeSearchIndex
+            ),
+            OffsetMapping.Identity
+        )
     }
 }

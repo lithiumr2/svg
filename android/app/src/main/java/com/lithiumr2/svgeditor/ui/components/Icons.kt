@@ -265,6 +265,23 @@ object EditorIcons {
         }
     }
 
+    val SymmetryCenter: ImageVector by lazy {
+        vector("SymmetryCenter") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(12f, 3f); lineTo(12f, 8.5f)
+                moveTo(12f, 15.5f); lineTo(12f, 21f)
+                moveTo(3f, 12f); lineTo(8.5f, 12f)
+                moveTo(15.5f, 12f); lineTo(21f, 12f)
+                moveTo(12f, 10f); lineTo(12f, 14f)
+                moveTo(10f, 12f); lineTo(14f, 12f)
+            }
+        }
+    }
+
     val ContrastBg: ImageVector by lazy {
         vector("ContrastBg") {
             path(

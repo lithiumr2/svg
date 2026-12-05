@@ -69,6 +69,15 @@ struct ViewBoxData {
     double height = 32.0;
 };
 
+struct HexColorMatch {
+    std::string raw;
+    std::string normalized; // #RRGGBBAA en mayúsculas
+    int startOffset;        // Índice UTF-16 compatible con String de Kotlin/Java
+    int endOffset;
+    int line;
+    bool hasAlpha;
+};
+
 std::string toLowerAscii(std::string s) {
     for (char& c : s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -189,7 +198,9 @@ ViewBoxData parseViewBoxAttrs(
     return out;
 }
 
-// Avanza el puntero de lectura actualizando línea y columna por puntos de código UTF-8.
+// Avanza el puntero UTF-8 actualizando línea, columna y desplazamiento UTF-16.
+// En Java/Kotlin, los índices de String son unidades UTF-16: un carácter de 4 bytes
+// en UTF-8 ocupa 2 unidades UTF-16 (par subrogado) y los bytes de continuación 0.
 inline void advancePos(const std::string& xml, size_t& idx, int& line, int& col) {
     unsigned char ch = static_cast<unsigned char>(xml[idx]);
     if (ch == '\n') {
@@ -199,6 +210,120 @@ inline void advancePos(const std::string& xml, size_t& idx, int& line, int& col)
         ++col;
     }
     ++idx;
+}
+
+inline int utf16StepForByte(unsigned char ch) {
+    if (ch < 0x80) return 1;
+    if ((ch & 0xC0) == 0x80) return 0; // Byte de continuación UTF-8
+    if ((ch & 0xF8) == 0xF0) return 2; // Plano suplementario UTF-16 (4 bytes UTF-8)
+    return 1;                          // Secuencias de 2 o 3 bytes UTF-8
+}
+
+inline bool isHexDigitAscii(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+inline bool isIdentCharAscii(char c) {
+    return isHexDigitAscii(c) ||
+           (c >= 'g' && c <= 'z') ||
+           (c >= 'G' && c <= 'Z') ||
+           c == '_' || c == '-';
+}
+
+inline char toUpperHexChar(char c) {
+    return (c >= 'a' && c <= 'f') ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
+// Normaliza #RGB, #RRGGBB y #RRGGBBAA a #RRGGBBAA en mayúsculas.
+std::string normalizeHexRgba(const std::string& raw) {
+    if (raw.empty() || raw[0] != '#') return "";
+    size_t digits = raw.size() - 1;
+    std::string out;
+    out.reserve(9);
+    out += '#';
+    if (digits == 3) {
+        for (size_t k = 1; k <= 3; ++k) {
+            char u = toUpperHexChar(raw[k]);
+            out += u;
+            out += u;
+        }
+        out += "FF";
+        return out;
+    }
+    if (digits == 6) {
+        for (size_t k = 1; k <= 6; ++k) out += toUpperHexChar(raw[k]);
+        out += "FF";
+        return out;
+    }
+    if (digits == 8) {
+        for (size_t k = 1; k <= 8; ++k) out += toUpperHexChar(raw[k]);
+        return out;
+    }
+    return "";
+}
+
+// Escanea códigos hexadecimales válidos en un único recorrido lineal O(n),
+// omitiendo comentarios XML (para no confundir #region o notas con muestras de color)
+// y referencias url(#id). Devuelve índices UTF-16 listos para Compose TextRange.
+std::vector<HexColorMatch> scanHexColorsNative(const std::string& xml) {
+    std::vector<HexColorMatch> matches;
+    const size_t n = xml.size();
+    size_t i = 0;
+    int line = 1;
+    int utf16Pos = 0;
+
+    while (i < n) {
+        unsigned char uch = static_cast<unsigned char>(xml[i]);
+
+        // Salta comentarios XML manteniendo línea y desplazamiento UTF-16 sincronizados.
+        if (uch == '<' && i + 3 < n && xml.compare(i, 4, "<!--") == 0) {
+            size_t closePos = xml.find("-->", i + 4);
+            size_t target = (closePos == std::string::npos) ? n : closePos + 3;
+            while (i < target) {
+                unsigned char c = static_cast<unsigned char>(xml[i]);
+                if (c == '\n') ++line;
+                utf16Pos += utf16StepForByte(c);
+                ++i;
+            }
+            continue;
+        }
+
+        if (uch == '#') {
+            bool prevOk = (i == 0) ||
+                          (!std::isalnum(static_cast<unsigned char>(xml[i - 1])) && xml[i - 1] != '_');
+            bool isUrlRef = (i >= 4) && toLowerAscii(xml.substr(i - 4, 4)) == "url(";
+
+            if (prevOk && !isUrlRef) {
+                size_t j = i + 1;
+                while (j < n && isHexDigitAscii(xml[j]) && (j - (i + 1)) < 9) {
+                    ++j;
+                }
+                size_t digitLen = j - (i + 1);
+                bool nextOk = (j >= n) || !isIdentCharAscii(xml[j]);
+                if (nextOk && (digitLen == 3 || digitLen == 6 || digitLen == 8)) {
+                    std::string raw = xml.substr(i, j - i);
+                    std::string norm = normalizeHexRgba(raw);
+                    if (!norm.empty()) {
+                        int spanLen = static_cast<int>(j - i); // ASCII hexadecimal: 1 byte == 1 UTF-16
+                        matches.push_back(HexColorMatch{
+                            raw,
+                            norm,
+                            utf16Pos,
+                            utf16Pos + spanLen,
+                            line,
+                            digitLen == 8
+                        });
+                    }
+                }
+            }
+        }
+
+        if (uch == '\n') ++line;
+        utf16Pos += utf16StepForByte(uch);
+        ++i;
+    }
+
+    return matches;
 }
 
 // Analiza el documento XML/SVG en un solo recorrido lineal:
@@ -477,6 +602,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
     });
 
     ViewBoxData vb = parseViewBoxAttrs(rootViewBoxAttr, rootWidthAttr, rootHeightAttr);
+    std::vector<HexColorMatch> hexColors = scanHexColorsNative(xml);
 
     std::ostringstream json;
     json << "{";
@@ -517,6 +643,20 @@ std::string analyzeSvgToJson(const std::string& xml) {
              << "\"endLine\":" << f.endLine << ","
              << "\"label\":\"" << escapeJson(f.label) << "\","
              << "\"kind\":\"" << escapeJson(f.kind) << "\""
+             << "}";
+    }
+    json << "],";
+    json << "\"hexColors\":[";
+    for (size_t idx = 0; idx < hexColors.size(); ++idx) {
+        const HexColorMatch& hc = hexColors[idx];
+        if (idx > 0) json << ",";
+        json << "{"
+             << "\"raw\":\"" << escapeJson(hc.raw) << "\","
+             << "\"normalized\":\"" << escapeJson(hc.normalized) << "\","
+             << "\"startOffset\":" << hc.startOffset << ","
+             << "\"endOffset\":" << hc.endOffset << ","
+             << "\"line\":" << hc.line << ","
+             << "\"hasAlpha\":" << (hc.hasAlpha ? "true" : "false")
              << "}";
     }
     json << "]}";
@@ -809,4 +949,30 @@ Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeCleanSvgCopy(
     JniUtf8Guard guard(env, svgCode);
     std::string cleaned = cleanSvgCopyNative(guard.str(), static_cast<int>(indentWidth));
     return env->NewStringUTF(cleaned.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_lithiumr2_svgeditor_editor_SvgNativeBridge_nativeScanHexColors(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring svgCode
+) {
+    JniUtf8Guard guard(env, svgCode);
+    std::vector<HexColorMatch> hexColors = scanHexColorsNative(guard.str());
+    std::ostringstream json;
+    json << "[";
+    for (size_t idx = 0; idx < hexColors.size(); ++idx) {
+        const HexColorMatch& hc = hexColors[idx];
+        if (idx > 0) json << ",";
+        json << "{"
+             << "\"raw\":\"" << escapeJson(hc.raw) << "\","
+             << "\"normalized\":\"" << escapeJson(hc.normalized) << "\","
+             << "\"startOffset\":" << hc.startOffset << ","
+             << "\"endOffset\":" << hc.endOffset << ","
+             << "\"line\":" << hc.line << ","
+             << "\"hasAlpha\":" << (hc.hasAlpha ? "true" : "false")
+             << "}";
+    }
+    json << "]";
+    return env->NewStringUTF(json.str().c_str());
 }

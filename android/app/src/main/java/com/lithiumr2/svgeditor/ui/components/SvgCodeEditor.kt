@@ -35,8 +35,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -56,21 +59,32 @@ import androidx.compose.ui.unit.sp
 import com.lithiumr2.svgeditor.editor.AutocompleteItem
 import com.lithiumr2.svgeditor.editor.CodeFoldingEngine
 import com.lithiumr2.svgeditor.editor.FoldRegion
+import com.lithiumr2.svgeditor.editor.HexColorSpan
 import com.lithiumr2.svgeditor.editor.SvgAutocomplete
+import com.lithiumr2.svgeditor.editor.SvgCodeTools
+import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.SvgSyntaxHighlightVisualTransformation
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 import kotlin.math.roundToInt
 
+// Editor de código SVG en Compose: mantiene OffsetMapping.Identity estricto para no romper el cursor
+// y dibuja sobre el TextLayoutResult las muestras de color, el subrayado hexadecimal y el par de etiquetas.
 @Composable
 fun SvgCodeEditor(
     value: TextFieldValue,
     folds: List<FoldRegion>,
     foldedLines: Set<Int>,
+    hexColors: List<HexColorSpan>,
+    projectPalette: List<String>,
+    searchMatches: List<TextRange>,
+    activeSearchIndex: Int,
     fontSizeSp: Int,
     wordWrap: Boolean,
     showLineNumbers: Boolean,
     onValueChange: (TextFieldValue, Set<Int>?) -> Unit,
     onToggleFold: (Int) -> Unit,
+    onClickHexColor: (HexColorSpan) -> Unit,
+    onOpenColorPickerAt: (replaceRange: TextRange, initialHex: String) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
@@ -78,11 +92,10 @@ fun SvgCodeEditor(
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var dismissedAutocompleteCursor by remember { mutableStateOf<Int?>(null) }
 
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
-
-    val syntaxVisualTransformation = remember { SvgSyntaxHighlightVisualTransformation() }
 
     // Proyecta solo las líneas visibles al plegar bloques (<g>, <defs>, #region)
     // sin alterar el texto real del documento ni perder contenido colapsado.
@@ -107,11 +120,73 @@ fun SvgCodeEditor(
         }
     }
 
-    val autocomplete = remember(value.text, value.selection) {
-        if (value.selection.collapsed) {
-            SvgAutocomplete.compute(value.text, value.selection.start)
+    // Resalta el par apertura/cierre (<g> ↔ </g>, <defs> ↔ </defs>, <svg> ↔ </svg>) donde está el cursor.
+    val matchingTagVisibleRanges = remember(value.text, value.selection, projection) {
+        val pair = SvgCodeTools.findMatchingTagPair(value.text, value.selection.start) ?: return@remember emptyList()
+        if (!projection.hasActiveFolds) {
+            listOf(pair.first, pair.second)
+        } else {
+            listOf(
+                CodeFoldingEngine.fullSelectionToVisible(value.text, pair.first, projection),
+                CodeFoldingEngine.fullSelectionToVisible(value.text, pair.second, projection)
+            ).filter { !it.collapsed }
+        }
+    }
+
+    val visibleSearchMatches = remember(value.text, searchMatches, projection) {
+        if (searchMatches.isEmpty()) {
+            emptyList()
+        } else if (!projection.hasActiveFolds) {
+            searchMatches
+        } else {
+            searchMatches.map {
+                CodeFoldingEngine.fullSelectionToVisible(value.text, it, projection)
+            }.filter { !it.collapsed }
+        }
+    }
+
+    // Recrea VisualTransformation solo cuando cambian resaltados activos; el texto permanece 1:1.
+    val syntaxVisualTransformation = remember(
+        matchingTagVisibleRanges,
+        visibleSearchMatches,
+        activeSearchIndex
+    ) {
+        SvgSyntaxHighlightVisualTransformation(
+            matchingTagRanges = matchingTagVisibleRanges,
+            searchMatches = visibleSearchMatches,
+            activeSearchIndex = activeSearchIndex
+        )
+    }
+
+    LaunchedEffect(value.selection.start, value.text) {
+        if (dismissedAutocompleteCursor != null && dismissedAutocompleteCursor != value.selection.start) {
+            dismissedAutocompleteCursor = null
+        }
+    }
+
+    val autocomplete = remember(value.text, value.selection, projectPalette, dismissedAutocompleteCursor) {
+        if (value.selection.collapsed && dismissedAutocompleteCursor != value.selection.start) {
+            SvgAutocomplete.compute(value.text, value.selection.start, projectPalette)
         } else {
             null
+        }
+    }
+
+    // Mapea rangos hexadecimales visibles para subrayarlos en el lienzo y mostrar su recuadro clicable.
+    val visibleHexSpans = remember(hexColors, projection, value.text) {
+        if (hexColors.isEmpty()) return@remember emptyList()
+        val visibleLineNums = projection.visibleLines.associateBy { it.lineNumber }
+        hexColors.mapNotNull { span ->
+            val visEntry = visibleLineNums[span.line]
+            if (visEntry == null) return@mapNotNull null
+            val mapped = CodeFoldingEngine.fullSelectionToVisible(
+                value.text,
+                TextRange(span.startOffset, span.endOffset),
+                projection
+            )
+            if (mapped.collapsed) return@mapNotNull null
+            val color = SvgColorUtils.parseComposeColor(span.normalizedRgbaHex) ?: return@mapNotNull null
+            Triple(span, mapped, color)
         }
     }
 
@@ -171,6 +246,16 @@ fun SvgCodeEditor(
 
     fun applyCompletion(item: AutocompleteItem) {
         val ac = autocomplete ?: return
+        if (item.opensColorPicker) {
+            val existing = latestValue.text.substring(ac.replaceStart, ac.replaceEnd)
+            val initHex = if (SvgColorUtils.normalizeToRgbaHex(existing) != null) {
+                existing
+            } else {
+                projectPalette.firstOrNull() ?: "#E0E0E0"
+            }
+            onOpenColorPickerAt(TextRange(ac.replaceStart, ac.replaceEnd), initHex)
+            return
+        }
         val cur = latestValue
         val updated = buildString {
             append(cur.text.substring(0, ac.replaceStart))
@@ -304,7 +389,8 @@ fun SvgCodeEditor(
                     onValueChange = { nextVisible ->
                         val activeProjection = latestProjection
                         if (!activeProjection.hasActiveFolds) {
-                            latestOnValueChange(nextVisible, null)
+                            val smartNext = SvgCodeTools.applySmartEqualsInput(latestValue, nextVisible)
+                            latestOnValueChange(smartNext, null)
                         } else {
                             val reconciled = CodeFoldingEngine.reconcileEdit(
                                 activeProjection,
@@ -320,16 +406,15 @@ fun SvgCodeEditor(
                                 nextVisible.selection,
                                 nextFullProj
                             )
-                            latestOnValueChange(
-                                TextFieldValue(
-                                    text = reconciled.fullText,
-                                    selection = mappedSel
-                                ),
-                                reconciled.nextFoldedLines
+                            val fullCandidate = TextFieldValue(
+                                text = reconciled.fullText,
+                                selection = mappedSel
                             )
+                            val smartFull = SvgCodeTools.applySmartEqualsInput(latestValue, fullCandidate)
+                            latestOnValueChange(smartFull, reconciled.nextFoldedLines)
                         }
                     },
-                    modifier = if (wordWrap) {
+                    modifier = (if (wordWrap) {
                         Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
@@ -337,6 +422,29 @@ fun SvgCodeEditor(
                         Modifier
                             .widthIn(min = 340.dp)
                             .focusRequester(focusRequester)
+                    }).drawBehind {
+                        // Dibuja un subrayado del color real justo debajo de cada código hex detectado.
+                        val layout = textLayoutResult ?: return@drawBehind
+                        val maxLen = layout.layoutInput.text.length
+                        if (maxLen == 0) return@drawBehind
+                        for ((_, visRange, color) in visibleHexSpans) {
+                            if (visRange.min >= maxLen || visRange.max > maxLen || visRange.min >= visRange.max) {
+                                continue
+                            }
+                            val firstBox = layout.getBoundingBox(visRange.min)
+                            val lastBox = layout.getBoundingBox(visRange.max - 1)
+                            if (kotlin.math.abs(firstBox.top - lastBox.top) < 2f) {
+                                val lineY = firstBox.bottom - 1.5.dp.toPx()
+                                drawRect(
+                                    color = color.copy(alpha = 0.95f),
+                                    topLeft = Offset(firstBox.left, lineY),
+                                    size = Size(
+                                        (lastBox.right - firstBox.left).coerceAtLeast(4f),
+                                        2.dp.toPx()
+                                    )
+                                )
+                            }
+                        }
                     },
                     textStyle = TextStyle(
                         color = GrayPalette.TextPrimary,
@@ -350,43 +458,84 @@ fun SvgCodeEditor(
                 )
             }
 
-            // Insignia clicable [···] al final de cada línea plegada para expandirla al tocar.
+            // Insignia clicable [···] al final de líneas plegadas y muestras de color reales por línea.
             val layout = textLayoutResult
             val effectiveScrollX = if (wordWrap) 0 else horizontalScroll.value
-            if (layout != null && projection.hasActiveFolds) {
+            val hexByLine = remember(visibleHexSpans) {
+                visibleHexSpans.groupBy { it.first.line }
+            }
+
+            if (layout != null) {
                 projection.visibleLines.forEachIndexed { visIdx, entry ->
                     val layoutLine = wrappedRowMetrics.first?.getOrNull(visIdx) ?: visIdx
-                    if (entry.isFolded && layoutLine < layout.lineCount) {
-                        val badgeX = layout.getLineRight(layoutLine) + padPx + 6f - effectiveScrollX
-                        val badgeY = layout.getLineTop(layoutLine) + padPx + 2f - verticalScroll.value
-                        if (badgeY > -lineHeightPx && badgeY < containerHeightPx) {
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(badgeX.roundToInt(), badgeY.roundToInt()) }
-                                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-                                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                                    .clickable { onToggleFold(entry.lineNumber) }
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "···",
-                                    color = GrayPalette.TextSecondary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp
-                                )
+                    if (layoutLine >= layout.lineCount) return@forEachIndexed
+                    val lineHexes = hexByLine[entry.lineNumber].orEmpty()
+                    if (!entry.isFolded && lineHexes.isEmpty()) return@forEachIndexed
+
+                    val lineY = layout.getLineTop(layoutLine) + padPx + 2f - verticalScroll.value
+                    if (lineY <= -lineHeightPx || lineY >= containerHeightPx) return@forEachIndexed
+
+                    var nextX = layout.getLineRight(layoutLine) + padPx + 6f - effectiveScrollX
+
+                    if (entry.isFolded) {
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(nextX.roundToInt(), lineY.roundToInt()) }
+                                .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                                .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                                .clickable { onToggleFold(entry.lineNumber) }
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "···",
+                                color = GrayPalette.TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                        nextX += with(density) { 30.dp.toPx() }
+                    }
+
+                    if (lineHexes.isNotEmpty()) {
+                        val swatchesW = with(density) { (lineHexes.size * 18 + 6).dp.toPx() }
+                        val clampedX = if (wordWrap) {
+                            nextX.coerceIn(padPx, (containerWidthPx - swatchesW - 4f).coerceAtLeast(padPx))
+                        } else {
+                            nextX
+                        }
+                        Row(
+                            modifier = Modifier
+                                .offset { IntOffset(clampedX.roundToInt(), lineY.roundToInt()) },
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            lineHexes.forEach { (span, _, color) ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onClickHexColor(span) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CheckerSwatch(
+                                        color = color,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
+            // Menú flotante de predictor contextual (etiquetas, atributos y colores/valores)
             if (autocomplete != null && layout != null) {
                 val visiblePos = visibleFieldValue.selection.start
                     .coerceIn(0, layout.layoutInput.text.length)
                 val cursorRect = layout.getCursorRect(visiblePos)
-                val popupW = with(density) { 210.dp.toPx() }
-                val popupH = with(density) { (autocomplete.items.size * 30 + 6).dp.toPx() }
+                val popupW = with(density) { 232.dp.toPx() }
+                val headerH = 22
+                val popupH = with(density) { (autocomplete.items.size * 30 + headerH + 6).dp.toPx() }
 
                 val rawX = cursorRect.left + padPx - effectiveScrollX
                 val rawYBelow = cursorRect.bottom + padPx + 4f - verticalScroll.value
@@ -402,10 +551,36 @@ fun SvgCodeEditor(
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(clampedX.roundToInt(), chosenY.roundToInt()) }
-                        .width(210.dp)
+                        .width(232.dp)
                         .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
                         .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(GrayPalette.BgRoot)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Sugerencias SVG",
+                            color = GrayPalette.TextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp
+                        )
+                        Text(
+                            text = "×",
+                            color = GrayPalette.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .clickable { dismissedAutocompleteCursor = value.selection.start }
+                                .padding(horizontal = 4.dp)
+                        )
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
                     autocomplete.items.forEachIndexed { idx, item ->
                         Row(
                             modifier = Modifier
@@ -416,14 +591,24 @@ fun SvgCodeEditor(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = item.label,
-                                color = GrayPalette.TextBright,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1
-                            )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val swatchColor = item.previewHex?.let { SvgColorUtils.parseComposeColor(it) }
+                                if (swatchColor != null) {
+                                    CheckerSwatch(color = swatchColor, modifier = Modifier.size(12.dp))
+                                }
+                                Text(
+                                    text = item.label,
+                                    color = GrayPalette.TextBright,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
                             Text(
                                 text = item.kind,
                                 color = GrayPalette.TextMuted,

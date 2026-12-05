@@ -58,6 +58,8 @@ fun LayersSheet(
     onCleanCopy: () -> Unit,
     onInsertSnippet: (SvgTemplates.StructuralSnippet) -> Unit,
     onOpenTemplates: () -> Unit,
+    onOpenFindReplace: () -> Unit,
+    onOpenColorPicker: () -> Unit,
     onCopyAll: () -> Unit,
     onSelectLayer: (SvgLayerNode) -> Unit,
     onToggleVisibility: (SvgLayerNode) -> Unit,
@@ -104,13 +106,15 @@ fun LayersSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ToolButton(
-                        label = if (showSnippetsPicker) "Ocultar snippets" else "Snippets",
+                        label = if (showSnippetsPicker) "Ocultar" else "Snippets",
                         active = showSnippetsPicker,
                         modifier = Modifier.weight(1f),
                         onClick = { showSnippetsPicker = !showSnippetsPicker }
                     )
+                    ToolButton(label = "Buscar", modifier = Modifier.weight(1f), onClick = onOpenFindReplace)
+                    ToolButton(label = "Color", modifier = Modifier.weight(1f), onClick = onOpenColorPicker)
                     ToolButton(label = "Plantillas", modifier = Modifier.weight(1f), onClick = onOpenTemplates)
-                    ToolButton(label = "Copiar todo", modifier = Modifier.weight(1f), onClick = onCopyAll)
+                    ToolButton(label = "Copiar", modifier = Modifier.weight(1f), onClick = onCopyAll)
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)

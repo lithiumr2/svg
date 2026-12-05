@@ -9,8 +9,8 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 
-// Resaltado sintáctico desaturado que conserva exactamente la longitud e índices del texto
-// (OffsetMapping.Identity), evitando cualquier IllegalStateException en Jetpack Compose.
+// Resaltado sintáctico desaturado en un solo recorrido lineal O(n) que conserva exactamente
+// la longitud e índices del texto (OffsetMapping.Identity), evitando cualquier IllegalStateException.
 object SvgSyntaxHighlighter {
     private val ColorPunctuation = Color(0xFF7A7A7A) // Cierres />, </svg> y operador =
     private val ColorTagName = Color(0xFF9BB8E8)     // Etiquetas (<svg>, <g>, <circle>, ...)
@@ -20,9 +20,11 @@ object SvgSyntaxHighlighter {
     private val ColorRegion = Color(0xFF90A4AE)      // Directivas #region / #endregion
     private val ColorText = Color(0xFFE0E0E0)
 
-    private val commentRegex = Regex("""<!--([\s\S]*?)-->""")
-    private val tagRegex = Regex("""</?([A-Za-z_][\w:.-]*)([^>]*?)/?>""")
-    private val attrRegex = Regex("""([A-Za-z_][\w:.-]*)\s*=\s*("[^"]*"|'[^']*')""")
+    private fun isIdentStart(c: Char): Boolean =
+        c in 'A'..'Z' || c in 'a'..'z' || c == '_'
+
+    private fun isIdentPart(c: Char): Boolean =
+        isIdentStart(c) || c in '0'..'9' || c == ':' || c == '.' || c == '-'
 
     fun highlight(source: String): AnnotatedString {
         if (source.isEmpty()) return AnnotatedString("")
@@ -40,64 +42,96 @@ object SvgSyntaxHighlighter {
 
         safeStyle(SpanStyle(color = ColorText), 0, len)
 
-        tagRegex.findAll(source).forEach { tagMatch ->
-            val tagStart = tagMatch.range.first
-            val tagEnd = tagMatch.range.last + 1
-            val rawTag = tagMatch.value
+        var i = 0
+        while (i < len) {
+            if (source[i] != '<') {
+                i++
+                continue
+            }
 
-            val openLen = if (rawTag.startsWith("</")) 2 else 1
-            safeStyle(SpanStyle(color = ColorPunctuation), tagStart, tagStart + openLen)
-
-            val closeLen = if (rawTag.endsWith("/>")) 2 else 1
-            safeStyle(SpanStyle(color = ColorPunctuation), tagEnd - closeLen, tagEnd)
-
-            val nameGroup = tagMatch.groups[1]
-            if (nameGroup != null) {
+            // Comentario <!-- ... --> (incluyendo directivas #region / #endregion)
+            if (i + 3 < len && source.startsWith("<!--", i)) {
+                val closeIdx = source.indexOf("-->", i + 4)
+                val end = if (closeIdx == -1) len else closeIdx + 3
+                val inner = source.substring(i + 4, if (closeIdx == -1) len else closeIdx).trim().lowercase()
+                val isRegion = inner.startsWith("#region") || inner.startsWith("#endregion")
                 safeStyle(
-                    SpanStyle(color = ColorTagName, fontWeight = FontWeight.SemiBold),
-                    nameGroup.range.first,
-                    nameGroup.range.last + 1
+                    SpanStyle(
+                        color = if (isRegion) ColorRegion else ColorComment,
+                        fontStyle = if (isRegion) FontStyle.Normal else FontStyle.Italic,
+                        fontWeight = if (isRegion) FontWeight.Medium else FontWeight.Normal
+                    ),
+                    i,
+                    end
                 )
+                i = end
+                continue
             }
 
-            val attrsGroup = tagMatch.groups[2]
-            if (attrsGroup != null && attrsGroup.value.isNotEmpty()) {
-                val baseOffset = attrsGroup.range.first
-                attrRegex.findAll(attrsGroup.value).forEach { attrMatch ->
-                    val nameG = attrMatch.groups[1]
-                    val valG = attrMatch.groups[2]
-                    if (nameG != null) {
-                        safeStyle(
-                            SpanStyle(color = ColorAttrName),
-                            baseOffset + nameG.range.first,
-                            baseOffset + nameG.range.last + 1
-                        )
-                    }
-                    if (valG != null) {
-                        val valStart = baseOffset + valG.range.first
-                        val valEnd = baseOffset + valG.range.last + 1
-                        val eqPos = source.indexOf('=', baseOffset + (nameG?.range?.last ?: 0))
-                        if (eqPos in tagStart until valStart) {
-                            safeStyle(SpanStyle(color = ColorPunctuation), eqPos, eqPos + 1)
-                        }
-                        safeStyle(SpanStyle(color = ColorAttrValue), valStart, valEnd)
-                    }
+            // Instrucción <?xml ... ?>
+            if (i + 1 < len && source[i + 1] == '?') {
+                val closeIdx = source.indexOf("?>", i + 2)
+                val end = if (closeIdx == -1) len else closeIdx + 2
+                safeStyle(SpanStyle(color = ColorComment), i, end)
+                i = end
+                continue
+            }
+
+            // Apertura '<' o '</'
+            val isClosing = i + 1 < len && source[i + 1] == '/'
+            val bracketEnd = if (isClosing) i + 2 else i + 1
+            safeStyle(SpanStyle(color = ColorPunctuation), i, bracketEnd)
+            i = bracketEnd
+
+            // Nombre de etiqueta
+            if (i < len && isIdentStart(source[i])) {
+                val nameStart = i
+                i++
+                while (i < len && isIdentPart(source[i])) i++
+                safeStyle(SpanStyle(color = ColorTagName, fontWeight = FontWeight.SemiBold), nameStart, i)
+            }
+
+            // Atributos y cierre dentro de la etiqueta (soporta múltiples líneas)
+            while (i < len) {
+                val ch = source[i]
+                if (ch.isWhitespace()) {
+                    i++
+                    continue
                 }
+                if (ch == '/' && i + 1 < len && source[i + 1] == '>') {
+                    safeStyle(SpanStyle(color = ColorPunctuation), i, i + 2)
+                    i += 2
+                    break
+                }
+                if (ch == '>') {
+                    safeStyle(SpanStyle(color = ColorPunctuation), i, i + 1)
+                    i++
+                    break
+                }
+                if (ch == '<') {
+                    break
+                }
+                if (ch == '=') {
+                    safeStyle(SpanStyle(color = ColorPunctuation), i, i + 1)
+                    i++
+                    continue
+                }
+                if (ch == '"' || ch == '\'') {
+                    val closeQuote = source.indexOf(ch, i + 1)
+                    val valEnd = if (closeQuote == -1) len else closeQuote + 1
+                    safeStyle(SpanStyle(color = ColorAttrValue), i, valEnd)
+                    i = valEnd
+                    continue
+                }
+                if (isIdentStart(ch)) {
+                    val attrStart = i
+                    i++
+                    while (i < len && isIdentPart(source[i])) i++
+                    safeStyle(SpanStyle(color = ColorAttrName), attrStart, i)
+                    continue
+                }
+                i++
             }
-        }
-
-        commentRegex.findAll(source).forEach { commentMatch ->
-            val body = commentMatch.groups[1]?.value?.trim()?.lowercase().orEmpty()
-            val isRegion = body.startsWith("#region") || body.startsWith("#endregion")
-            safeStyle(
-                SpanStyle(
-                    color = if (isRegion) ColorRegion else ColorComment,
-                    fontStyle = if (isRegion) FontStyle.Normal else FontStyle.Italic,
-                    fontWeight = if (isRegion) FontWeight.Medium else FontWeight.Normal
-                ),
-                commentMatch.range.first,
-                commentMatch.range.last + 1
-            )
         }
 
         return builder.toAnnotatedString()

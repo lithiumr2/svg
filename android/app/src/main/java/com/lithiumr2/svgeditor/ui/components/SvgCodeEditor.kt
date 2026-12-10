@@ -24,7 +24,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,17 +49,14 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lithiumr2.svgeditor.editor.AutocompleteItem
 import com.lithiumr2.svgeditor.editor.CodeFoldingEngine
 import com.lithiumr2.svgeditor.editor.FoldRegion
 import com.lithiumr2.svgeditor.editor.HexColorSpan
-import com.lithiumr2.svgeditor.editor.SvgAutocomplete
 import com.lithiumr2.svgeditor.editor.SvgCodeTools
 import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.SvgSyntaxHighlightVisualTransformation
@@ -75,7 +71,6 @@ fun SvgCodeEditor(
     folds: List<FoldRegion>,
     foldedLines: Set<Int>,
     hexColors: List<HexColorSpan>,
-    projectPalette: List<String>,
     searchMatches: List<TextRange>,
     activeSearchIndex: Int,
     fontSizeSp: Int,
@@ -84,7 +79,6 @@ fun SvgCodeEditor(
     onValueChange: (TextFieldValue, Set<Int>?) -> Unit,
     onToggleFold: (Int) -> Unit,
     onClickHexColor: (HexColorSpan) -> Unit,
-    onOpenColorPickerAt: (replaceRange: TextRange, initialHex: String) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier
@@ -92,7 +86,6 @@ fun SvgCodeEditor(
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var dismissedAutocompleteCursor by remember { mutableStateOf<Int?>(null) }
 
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -156,20 +149,6 @@ fun SvgCodeEditor(
             searchMatches = visibleSearchMatches,
             activeSearchIndex = activeSearchIndex
         )
-    }
-
-    LaunchedEffect(value.selection.start, value.text) {
-        if (dismissedAutocompleteCursor != null && dismissedAutocompleteCursor != value.selection.start) {
-            dismissedAutocompleteCursor = null
-        }
-    }
-
-    val autocomplete = remember(value.text, value.selection, projectPalette, dismissedAutocompleteCursor) {
-        if (value.selection.collapsed && dismissedAutocompleteCursor != value.selection.start) {
-            SvgAutocomplete.compute(value.text, value.selection.start, projectPalette)
-        } else {
-            null
-        }
     }
 
     // Mapea rangos hexadecimales visibles para subrayarlos en el lienzo y mostrar su recuadro clicable.
@@ -242,29 +221,6 @@ fun SvgCodeEditor(
     val activeLine = remember(value.text, value.selection) {
         val pos = value.selection.start.coerceIn(0, value.text.length)
         value.text.substring(0, pos).count { it == '\n' } + 1
-    }
-
-    fun applyCompletion(item: AutocompleteItem) {
-        val ac = autocomplete ?: return
-        if (item.opensColorPicker) {
-            val existing = latestValue.text.substring(ac.replaceStart, ac.replaceEnd)
-            val initHex = if (SvgColorUtils.normalizeToRgbaHex(existing) != null) {
-                existing
-            } else {
-                projectPalette.firstOrNull() ?: "#E0E0E0"
-            }
-            onOpenColorPickerAt(TextRange(ac.replaceStart, ac.replaceEnd), initHex)
-            return
-        }
-        val cur = latestValue
-        val updated = buildString {
-            append(cur.text.substring(0, ac.replaceStart))
-            append(item.insertText)
-            append(cur.text.substring(ac.replaceEnd))
-        }
-        val caret = (ac.replaceStart + item.insertText.length - item.cursorBackOffset)
-            .coerceIn(0, updated.length)
-        latestOnValueChange(TextFieldValue(text = updated, selection = TextRange(caret)), null)
     }
 
     Row(
@@ -523,101 +479,6 @@ fun SvgCodeEditor(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            // Menú flotante de predictor contextual (etiquetas, atributos y colores/valores)
-            if (autocomplete != null && layout != null) {
-                val visiblePos = visibleFieldValue.selection.start
-                    .coerceIn(0, layout.layoutInput.text.length)
-                val cursorRect = layout.getCursorRect(visiblePos)
-                val popupW = with(density) { 232.dp.toPx() }
-                val headerH = 22
-                val popupH = with(density) { (autocomplete.items.size * 30 + headerH + 6).dp.toPx() }
-
-                val rawX = cursorRect.left + padPx - effectiveScrollX
-                val rawYBelow = cursorRect.bottom + padPx + 4f - verticalScroll.value
-                val rawYAbove = cursorRect.top + padPx - popupH - 4f - verticalScroll.value
-
-                val clampedX = rawX.coerceIn(4f, (containerWidthPx - popupW - 4f).coerceAtLeast(4f))
-                val chosenY = if (rawYBelow + popupH <= containerHeightPx || rawYAbove < 4f) {
-                    rawYBelow.coerceIn(4f, (containerHeightPx - popupH - 4f).coerceAtLeast(4f))
-                } else {
-                    rawYAbove
-                }
-
-                Column(
-                    modifier = Modifier
-                        .offset { IntOffset(clampedX.roundToInt(), chosenY.roundToInt()) }
-                        .width(232.dp)
-                        .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-                        .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(22.dp)
-                            .background(GrayPalette.BgRoot)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Sugerencias SVG",
-                            color = GrayPalette.TextMuted,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 9.5.sp
-                        )
-                        Text(
-                            text = "×",
-                            color = GrayPalette.TextSecondary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            modifier = Modifier
-                                .clickable { dismissedAutocompleteCursor = value.selection.start }
-                                .padding(horizontal = 4.dp)
-                        )
-                    }
-                    HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
-                    autocomplete.items.forEachIndexed { idx, item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(30.dp)
-                                .clickable { applyCompletion(item) }
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val swatchColor = item.previewHex?.let { SvgColorUtils.parseComposeColor(it) }
-                                if (swatchColor != null) {
-                                    CheckerSwatch(color = swatchColor, modifier = Modifier.size(12.dp))
-                                }
-                                Text(
-                                    text = item.label,
-                                    color = GrayPalette.TextBright,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                            Text(
-                                text = item.kind,
-                                color = GrayPalette.TextMuted,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp
-                            )
-                        }
-                        if (idx < autocomplete.items.lastIndex) {
-                            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
                         }
                     }
                 }

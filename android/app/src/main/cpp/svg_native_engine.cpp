@@ -675,6 +675,8 @@ enum class TokenKind {
 struct XmlToken {
     TokenKind kind;
     std::string raw;
+    std::string rawOriginal;
+    bool isMultiline;
 };
 
 std::string normalizeTagWhitespace(const std::string& rawTag) {
@@ -715,6 +717,85 @@ std::string normalizeTagWhitespace(const std::string& rawTag) {
     return out;
 }
 
+std::string formatTagPreservingMultiline(const XmlToken& tok, const std::string& baseIndent) {
+    if (!tok.isMultiline || (tok.kind != TokenKind::OpenTag && tok.kind != TokenKind::SelfClosingTag)) {
+        return baseIndent + tok.raw;
+    }
+    const std::string& raw = tok.rawOriginal;
+    if (raw.size() < 2 || raw.front() != '<' || raw.back() != '>') {
+        return baseIndent + tok.raw;
+    }
+
+    size_t bodyEnd = raw.size() - 1;
+    while (bodyEnd > 1 && std::isspace(static_cast<unsigned char>(raw[bodyEnd - 1]))) {
+        --bodyEnd;
+    }
+    bool selfClosing = (tok.kind == TokenKind::SelfClosingTag && bodyEnd > 1 && raw[bodyEnd - 1] == '/');
+    if (selfClosing) {
+        --bodyEnd;
+    }
+
+    size_t i = 1;
+    while (i < bodyEnd && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+    size_t nameStart = i;
+    while (i < bodyEnd && !std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+    std::string tagName = raw.substr(nameStart, i - nameStart);
+    if (tagName.empty()) {
+        return baseIndent + tok.raw;
+    }
+
+    std::vector<std::string> attrs;
+    while (i < bodyEnd) {
+        while (i < bodyEnd && std::isspace(static_cast<unsigned char>(raw[i]))) ++i;
+        if (i >= bodyEnd) break;
+        std::string attr;
+        bool inQuote = false;
+        char q = '\0';
+        while (i < bodyEnd) {
+            char c = raw[i];
+            if (inQuote) {
+                attr += c;
+                if (c == q) inQuote = false;
+                ++i;
+            } else if (c == '"' || c == '\'') {
+                inQuote = true;
+                q = c;
+                attr += c;
+                ++i;
+            } else if (std::isspace(static_cast<unsigned char>(c))) {
+                size_t look = i;
+                while (look < bodyEnd && std::isspace(static_cast<unsigned char>(raw[look]))) ++look;
+                bool keepTogether = (!attr.empty() && attr.back() == '=') ||
+                    (look < bodyEnd && raw[look] == '=');
+                if (keepTogether && look < bodyEnd) {
+                    i = look;
+                } else {
+                    break;
+                }
+            } else {
+                attr += c;
+                ++i;
+            }
+        }
+        if (!attr.empty()) attrs.push_back(attr);
+    }
+
+    if (attrs.empty()) {
+        return baseIndent + tok.raw;
+    }
+
+    std::string out = baseIndent + "<" + tagName;
+    for (const std::string& attr : attrs) {
+        out += '\n';
+        out += baseIndent;
+        out += attr;
+    }
+    out += '\n';
+    out += baseIndent;
+    out += (selfClosing ? "/>" : ">");
+    return out;
+}
+
 std::vector<XmlToken> tokenizeXml(const std::string& xml) {
     std::vector<XmlToken> tokens;
     size_t i = 0;
@@ -726,7 +807,7 @@ std::vector<XmlToken> tokenizeXml(const std::string& xml) {
             if (next == std::string::npos) next = n;
             std::string txt = trimAscii(xml.substr(i, next - i));
             if (!txt.empty()) {
-                tokens.push_back(XmlToken{TokenKind::Text, txt});
+                tokens.push_back(XmlToken{TokenKind::Text, txt, txt, false});
             }
             i = next;
             continue;
@@ -735,7 +816,8 @@ std::vector<XmlToken> tokenizeXml(const std::string& xml) {
         if (i + 3 < n && xml.compare(i, 4, "<!--") == 0) {
             size_t closePos = xml.find("-->", i + 4);
             size_t end = (closePos == std::string::npos) ? n : closePos + 3;
-            tokens.push_back(XmlToken{TokenKind::Comment, xml.substr(i, end - i)});
+            std::string comment = xml.substr(i, end - i);
+            tokens.push_back(XmlToken{TokenKind::Comment, comment, comment, false});
             i = end;
             continue;
         }
@@ -743,7 +825,8 @@ std::vector<XmlToken> tokenizeXml(const std::string& xml) {
         if (i + 1 < n && xml[i + 1] == '?') {
             size_t closePos = xml.find("?>", i + 2);
             size_t end = (closePos == std::string::npos) ? n : closePos + 2;
-            tokens.push_back(XmlToken{TokenKind::ProcInstr, xml.substr(i, end - i)});
+            std::string pi = xml.substr(i, end - i);
+            tokens.push_back(XmlToken{TokenKind::ProcInstr, pi, pi, false});
             i = end;
             continue;
         }
@@ -768,19 +851,22 @@ std::vector<XmlToken> tokenizeXml(const std::string& xml) {
             ++i;
         }
 
-        std::string raw = normalizeTagWhitespace(xml.substr(start, i - start));
+        std::string orig = xml.substr(start, i - start);
+        bool hasNewline = (orig.find('\n') != std::string::npos);
+        std::string raw = normalizeTagWhitespace(orig);
         if (raw.size() >= 2 && raw[1] == '/') {
-            tokens.push_back(XmlToken{TokenKind::CloseTag, raw});
+            tokens.push_back(XmlToken{TokenKind::CloseTag, raw, orig, hasNewline});
         } else if (raw.size() >= 2 && raw[raw.size() - 2] == '/') {
-            tokens.push_back(XmlToken{TokenKind::SelfClosingTag, raw});
+            tokens.push_back(XmlToken{TokenKind::SelfClosingTag, raw, orig, hasNewline});
         } else {
-            tokens.push_back(XmlToken{TokenKind::OpenTag, raw});
+            tokens.push_back(XmlToken{TokenKind::OpenTag, raw, orig, hasNewline});
         }
     }
     return tokens;
 }
 
 // Formateador XML/SVG en C++ con ancho de sangría configurable (2 o 4 espacios).
+// Preserva etiquetas escritas en múltiples líneas conservando un atributo por línea.
 std::string formatSvgNative(const std::string& xml, bool minify, int indentWidth) {
     std::vector<XmlToken> tokens = tokenizeXml(xml);
     if (tokens.empty()) return xml;
@@ -809,36 +895,35 @@ std::string formatSvgNative(const std::string& xml, bool minify, int indentWidth
     out.reserve(xml.size() + 64);
     int indent = 0;
 
-    auto appendIndent = [&](int level) {
-        for (int s = 0; s < level * safeIndent; ++s) out += ' ';
+    auto makeIndent = [&](int level) -> std::string {
+        return std::string(static_cast<size_t>(level * safeIndent), ' ');
     };
 
     for (size_t idx = 0; idx < tokens.size(); ++idx) {
         const XmlToken& tok = tokens[idx];
         if (tok.kind == TokenKind::CloseTag) {
             indent = std::max(0, indent - 1);
-            appendIndent(indent);
+            out += makeIndent(indent);
             out += tok.raw;
             if (idx + 1 < tokens.size()) out += '\n';
         } else if (tok.kind == TokenKind::OpenTag) {
-            if (idx + 2 < tokens.size() &&
+            if (!tok.isMultiline &&
+                idx + 2 < tokens.size() &&
                 tokens[idx + 1].kind == TokenKind::Text &&
                 tokens[idx + 2].kind == TokenKind::CloseTag) {
-                appendIndent(indent);
+                out += makeIndent(indent);
                 out += tok.raw;
                 out += tokens[idx + 1].raw;
                 out += tokens[idx + 2].raw;
                 idx += 2;
                 if (idx + 1 < tokens.size()) out += '\n';
             } else {
-                appendIndent(indent);
-                out += tok.raw;
+                out += formatTagPreservingMultiline(tok, makeIndent(indent));
                 ++indent;
                 if (idx + 1 < tokens.size()) out += '\n';
             }
         } else {
-            appendIndent(indent);
-            out += tok.raw;
+            out += formatTagPreservingMultiline(tok, makeIndent(indent));
             if (idx + 1 < tokens.size()) out += '\n';
         }
     }
@@ -863,36 +948,35 @@ std::string cleanSvgCopyNative(const std::string& xml, int indentWidth) {
     out.reserve(xml.size());
     int indent = 0;
 
-    auto appendIndent = [&](int level) {
-        for (int s = 0; s < level * safeIndent; ++s) out += ' ';
+    auto makeIndent = [&](int level) -> std::string {
+        return std::string(static_cast<size_t>(level * safeIndent), ' ');
     };
 
     for (size_t idx = 0; idx < cleanTokens.size(); ++idx) {
         const XmlToken& tok = cleanTokens[idx];
         if (tok.kind == TokenKind::CloseTag) {
             indent = std::max(0, indent - 1);
-            appendIndent(indent);
+            out += makeIndent(indent);
             out += tok.raw;
             if (idx + 1 < cleanTokens.size()) out += '\n';
         } else if (tok.kind == TokenKind::OpenTag) {
-            if (idx + 2 < cleanTokens.size() &&
+            if (!tok.isMultiline &&
+                idx + 2 < cleanTokens.size() &&
                 cleanTokens[idx + 1].kind == TokenKind::Text &&
                 cleanTokens[idx + 2].kind == TokenKind::CloseTag) {
-                appendIndent(indent);
+                out += makeIndent(indent);
                 out += tok.raw;
                 out += cleanTokens[idx + 1].raw;
                 out += cleanTokens[idx + 2].raw;
                 idx += 2;
                 if (idx + 1 < cleanTokens.size()) out += '\n';
             } else {
-                appendIndent(indent);
-                out += tok.raw;
+                out += formatTagPreservingMultiline(tok, makeIndent(indent));
                 ++indent;
                 if (idx + 1 < cleanTokens.size()) out += '\n';
             }
         } else {
-            appendIndent(indent);
-            out += tok.raw;
+            out += formatTagPreservingMultiline(tok, makeIndent(indent));
             if (idx + 1 < cleanTokens.size()) out += '\n';
         }
     }

@@ -55,10 +55,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.lithiumr2.svgeditor.editor.AutocompleteItem
 import com.lithiumr2.svgeditor.editor.CanvasBackground
 import com.lithiumr2.svgeditor.editor.EditorPreferences
 import com.lithiumr2.svgeditor.editor.FoldRegion
 import com.lithiumr2.svgeditor.editor.HexColorSpan
+import com.lithiumr2.svgeditor.editor.SvgAutocomplete
 import com.lithiumr2.svgeditor.editor.SvgCodeTools
 import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.SvgLayerNode
@@ -177,6 +179,7 @@ fun SvgEditorScreen(
     var createSvgTarget by remember { mutableStateOf<CreateSvgTarget?>(null) }
     var pendingNewTabFocus by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<ColorPickerTarget?>(null) }
+    var dismissedAutocompleteCursor by remember { mutableStateOf<Int?>(null) }
 
     // Estado de Buscar y Reemplazar sobre la pestaña activa
     var showFindReplace by remember { mutableStateOf(false) }
@@ -295,6 +298,26 @@ fun SvgEditorScreen(
         hexColors.firstOrNull { caret in it.startOffset..it.endOffset }
     }
 
+    LaunchedEffect(activeTab?.id, activeTab?.textFieldValue?.selection?.start, activeTab?.textFieldValue?.text) {
+        val caret = activeTab?.textFieldValue?.selection?.start
+        if (dismissedAutocompleteCursor != null && dismissedAutocompleteCursor != caret) {
+            dismissedAutocompleteCursor = null
+        }
+    }
+
+    val autocomplete = remember(
+        activeTab?.textFieldValue,
+        projectPalette,
+        dismissedAutocompleteCursor
+    ) {
+        val tfv = activeTab?.textFieldValue ?: return@remember null
+        if (tfv.selection.collapsed && dismissedAutocompleteCursor != tfv.selection.start) {
+            SvgAutocomplete.compute(tfv.text, tfv.selection.start, projectPalette)
+        } else {
+            null
+        }
+    }
+
     val searchMatches = remember(activeTab?.textFieldValue?.text, findQuery, matchCase) {
         val text = activeTab?.textFieldValue?.text ?: return@remember emptyList()
         SvgCodeTools.findAllMatches(text, findQuery, matchCase)
@@ -325,12 +348,28 @@ fun SvgEditorScreen(
         val text = tfv.text
         val start = tfv.selection.min.coerceIn(0, text.length)
         val end = tfv.selection.max.coerceIn(0, text.length)
+
+        val lineStart = if (start == 0) {
+            0
+        } else {
+            text.lastIndexOf('\n', start - 1).let { if (it == -1) 0 else it + 1 }
+        }
+        val lineIndent = text.substring(lineStart, start).takeWhile { it == ' ' || it == '\t' }
+        val rawCaret = (snippet.length - cursorOffsetFromEnd).coerceIn(0, snippet.length)
+        val (finalSnippet, caretInSnippet) = if (lineIndent.isNotEmpty() && snippet.contains('\n')) {
+            val beforeCaret = snippet.substring(0, rawCaret).replace("\n", "\n$lineIndent")
+            val afterCaret = snippet.substring(rawCaret).replace("\n", "\n$lineIndent")
+            (beforeCaret + afterCaret) to beforeCaret.length
+        } else {
+            snippet to rawCaret
+        }
+
         val updated = buildString {
             append(text.substring(0, start))
-            append(snippet)
+            append(finalSnippet)
             append(text.substring(end))
         }
-        val caretPos = (start + snippet.length - cursorOffsetFromEnd).coerceIn(0, updated.length)
+        val caretPos = (start + caretInSnippet).coerceIn(0, updated.length)
         latestOnUpdateTab(
             cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caretPos)))
         )
@@ -338,6 +377,36 @@ fun SvgEditorScreen(
 
     fun insertShortcut(shortcut: SvgShortcut) {
         insertAtCaret(shortcut.snippet, shortcut.cursorOffsetFromEnd)
+    }
+
+    fun applyAutocompleteCompletion(item: AutocompleteItem) {
+        val cur = latestActiveTab ?: return
+        val ac = autocomplete ?: return
+        if (item.opensColorPicker) {
+            val existing = cur.textFieldValue.text.substring(ac.replaceStart, ac.replaceEnd)
+            val initHex = if (SvgColorUtils.normalizeToRgbaHex(existing) != null) {
+                existing
+            } else {
+                projectPalette.firstOrNull() ?: "#E0E0E0"
+            }
+            colorPickerTarget = ColorPickerTarget(
+                replaceRange = TextRange(ac.replaceStart, ac.replaceEnd),
+                initialHex = initHex
+            )
+            return
+        }
+        val text = cur.textFieldValue.text
+        val updated = buildString {
+            append(text, 0, ac.replaceStart)
+            append(item.insertText)
+            append(text, ac.replaceEnd, text.length)
+        }
+        val caret = (ac.replaceStart + item.insertText.length - item.cursorBackOffset)
+            .coerceIn(0, updated.length)
+        dismissedAutocompleteCursor = null
+        latestOnUpdateTab(
+            cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caret)))
+        )
     }
 
     // Salta exactamente a (línea, columna) expandiendo cualquier bloque plegado que la envuelva.
@@ -662,7 +731,6 @@ fun SvgEditorScreen(
                                 folds = folds,
                                 foldedLines = activeTab.foldedLines,
                                 hexColors = hexColors,
-                                projectPalette = projectPalette,
                                 searchMatches = if (showFindReplace) searchMatches else emptyList(),
                                 activeSearchIndex = activeSearchIndex,
                                 fontSizeSp = preferences.fontSizeSp,
@@ -682,12 +750,6 @@ fun SvgEditorScreen(
                                     colorPickerTarget = ColorPickerTarget(
                                         replaceRange = TextRange(span.startOffset, span.endOffset),
                                         initialHex = span.raw
-                                    )
-                                },
-                                onOpenColorPickerAt = { range, initialHex ->
-                                    colorPickerTarget = ColorPickerTarget(
-                                        replaceRange = range,
-                                        initialHex = initialHex
                                     )
                                 },
                                 scrollToLineRequest = scrollToLineRequest,
@@ -756,6 +818,11 @@ fun SvgEditorScreen(
                     tabWidth = preferences.tabWidth,
                     activeHexAtCursor = activeHexAtCursor,
                     isFindOpen = showFindReplace,
+                    autocomplete = autocomplete,
+                    onApplyAutocomplete = ::applyAutocompleteCompletion,
+                    onDismissAutocomplete = {
+                        dismissedAutocompleteCursor = activeTab.textFieldValue.selection.start
+                    },
                     onMoveLeft = {
                         val cur = latestActiveTab ?: return@ShortcutKeyboardBar
                         latestOnUpdateTab(

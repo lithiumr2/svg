@@ -379,27 +379,101 @@ object SvgValidator {
         return ViewBoxBounds()
     }
 
+    private data class FormatToken(
+        val kind: String,
+        val normalized: String,
+        val original: String,
+        val isMultiline: Boolean
+    )
+
+    private fun formatTagPreservingMultiline(tok: FormatToken, baseIndent: String): String {
+        if (!tok.isMultiline || (tok.kind != "open" && tok.kind != "self")) {
+            return baseIndent + tok.normalized
+        }
+        val raw = tok.original
+        if (raw.length < 2 || !raw.startsWith("<") || !raw.endsWith(">")) {
+            return baseIndent + tok.normalized
+        }
+        var bodyEnd = raw.length - 1
+        while (bodyEnd > 1 && raw[bodyEnd - 1].isWhitespace()) bodyEnd--
+        val selfClosing = tok.kind == "self" && bodyEnd > 1 && raw[bodyEnd - 1] == '/'
+        if (selfClosing) bodyEnd--
+
+        var i = 1
+        while (i < bodyEnd && raw[i].isWhitespace()) i++
+        val nameStart = i
+        while (i < bodyEnd && !raw[i].isWhitespace()) i++
+        val tagName = raw.substring(nameStart, i)
+        if (tagName.isEmpty()) return baseIndent + tok.normalized
+
+        val attrs = ArrayList<String>()
+        while (i < bodyEnd) {
+            while (i < bodyEnd && raw[i].isWhitespace()) i++
+            if (i >= bodyEnd) break
+            val attr = StringBuilder()
+            var q: Char? = null
+            while (i < bodyEnd) {
+                val c = raw[i]
+                if (q != null) {
+                    attr.append(c)
+                    if (c == q) q = null
+                    i++
+                } else if (c == '"' || c == '\'') {
+                    q = c
+                    attr.append(c)
+                    i++
+                } else if (c.isWhitespace()) {
+                    var look = i
+                    while (look < bodyEnd && raw[look].isWhitespace()) look++
+                    val keepTogether = (attr.isNotEmpty() && attr.last() == '=') ||
+                        (look < bodyEnd && raw[look] == '=')
+                    if (keepTogether && look < bodyEnd) {
+                        i = look
+                    } else {
+                        break
+                    }
+                } else {
+                    attr.append(c)
+                    i++
+                }
+            }
+            if (attr.isNotEmpty()) attrs.add(attr.toString())
+        }
+
+        if (attrs.isEmpty()) return baseIndent + tok.normalized
+
+        return buildString {
+            append(baseIndent).append('<').append(tagName)
+            for (attr in attrs) {
+                append('\n').append(baseIndent).append(attr)
+            }
+            append('\n').append(baseIndent).append(if (selfClosing) "/>" else ">")
+        }
+    }
+
     private fun formatKotlinFallback(source: String, minify: Boolean, indentWidth: Int): String {
-        val tokens = ArrayList<Pair<String, String>>() // kind -> raw
+        val tokens = ArrayList<FormatToken>()
         var i = 0
         val n = source.length
         while (i < n) {
             if (source[i] != '<') {
                 val next = source.indexOf('<', i).let { if (it == -1) n else it }
                 val txt = source.substring(i, next).trim()
-                if (txt.isNotEmpty()) tokens.add("text" to txt)
+                if (txt.isNotEmpty()) tokens.add(FormatToken("text", txt, txt, false))
                 i = next
                 continue
             }
             if (i + 3 < n && source.startsWith("<!--", i)) {
                 val end = source.indexOf("-->", i + 4).let { if (it == -1) n else it + 3 }
-                tokens.add("comment" to source.substring(i, end))
+                val cmt = source.substring(i, end)
+                tokens.add(FormatToken("comment", cmt, cmt, false))
                 i = end
                 continue
             }
             if (i + 1 < n && source[i + 1] == '?') {
                 val end = source.indexOf("?>", i + 2).let { if (it == -1) n else it + 2 }
-                tokens.add("pi" to source.substring(i, end))
+                val pi = source.substring(i, end)
+                tokens.add(FormatToken("pi", pi, pi, false))
                 i = end
                 continue
             }
@@ -417,40 +491,53 @@ object SvgValidator {
                 }
                 i++
             }
-            val raw = normalizeTagWhitespace(source.substring(start, i))
+            val orig = source.substring(start, i)
+            val raw = normalizeTagWhitespace(orig)
             val kind = when {
                 raw.startsWith("</") -> "close"
                 raw.endsWith("/>") -> "self"
                 else -> "open"
             }
-            tokens.add(kind to raw)
+            tokens.add(FormatToken(kind, raw, orig, orig.contains('\n')))
         }
         if (tokens.isEmpty()) return source
         if (minify) {
-            return tokens.filter { it.first != "comment" }
-                .joinToString("") { (k, r) -> if (k == "self" && r.endsWith(" />")) r.dropLast(3) + "/>" else r }
+            return tokens.filter { it.kind != "comment" }
+                .joinToString("") { tok ->
+                    if (tok.kind == "self" && tok.normalized.endsWith(" />")) {
+                        tok.normalized.dropLast(3) + "/>"
+                    } else {
+                        tok.normalized
+                    }
+                }
         }
         val unit = " ".repeat(if (indentWidth == 4) 4 else 2)
         val out = ArrayList<String>()
         var indent = 0
         var idx = 0
         while (idx < tokens.size) {
-            val (kind, raw) = tokens[idx]
-            when (kind) {
+            val tok = tokens[idx]
+            when (tok.kind) {
                 "close" -> {
                     indent = (indent - 1).coerceAtLeast(0)
-                    out.add(unit.repeat(indent) + raw)
+                    out.add(unit.repeat(indent) + tok.normalized)
                 }
                 "open" -> {
-                    if (idx + 2 < tokens.size && tokens[idx + 1].first == "text" && tokens[idx + 2].first == "close") {
-                        out.add(unit.repeat(indent) + raw + tokens[idx + 1].second + tokens[idx + 2].second)
+                    if (!tok.isMultiline &&
+                        idx + 2 < tokens.size &&
+                        tokens[idx + 1].kind == "text" &&
+                        tokens[idx + 2].kind == "close"
+                    ) {
+                        out.add(
+                            unit.repeat(indent) + tok.normalized + tokens[idx + 1].normalized + tokens[idx + 2].normalized
+                        )
                         idx += 2
                     } else {
-                        out.add(unit.repeat(indent) + raw)
+                        out.add(formatTagPreservingMultiline(tok, unit.repeat(indent)))
                         indent++
                     }
                 }
-                else -> out.add(unit.repeat(indent) + raw)
+                else -> out.add(formatTagPreservingMultiline(tok, unit.repeat(indent)))
             }
             idx++
         }

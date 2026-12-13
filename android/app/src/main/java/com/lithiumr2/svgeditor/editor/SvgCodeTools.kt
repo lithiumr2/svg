@@ -266,6 +266,63 @@ object SvgCodeTools {
         return next.copy(text = updated, selection = TextRange(caret + 1), composition = null)
     }
 
+    // Auto-indentación al pulsar Enter: conserva la sangría de la línea previa,
+    // añade un nivel tras etiquetas de apertura '<tag>' y divide '><' entre apertura y cierre en 3 líneas.
+    fun applySmartEnterIndent(
+        prev: TextFieldValue,
+        next: TextFieldValue,
+        tabWidth: Int = 2
+    ): TextFieldValue {
+        if (next.composition != null) return next
+        val pText = prev.text
+        val nText = next.text
+        if (nText.length != pText.length + 1) return next
+        val caret = next.selection.start
+        if (!next.selection.collapsed || caret <= 0 || caret > nText.length) return next
+        if (nText[caret - 1] != '\n') return next
+
+        val insertedAt = caret - 1
+        if (insertedAt > pText.length) return next
+        if (pText.substring(0, insertedAt) != nText.substring(0, insertedAt)) return next
+        if (pText.substring(insertedAt) != nText.substring(caret)) return next
+
+        val prevNl = nText.lastIndexOf('\n', (insertedAt - 1).coerceAtLeast(0))
+        val prevLineStart = if (insertedAt == 0 || prevNl == -1) 0 else prevNl + 1
+        val prevLine = nText.substring(prevLineStart, insertedAt)
+        val baseIndent = prevLine.takeWhile { it == ' ' || it == '\t' }
+        val trimmedBefore = prevLine.trimEnd()
+        val indentUnit = " ".repeat(tabWidth.coerceIn(2, 4))
+
+        val opensBody = trimmedBefore.endsWith(">") &&
+            !trimmedBefore.endsWith("/>") &&
+            !trimmedBefore.endsWith("-->") &&
+            !trimmedBefore.endsWith("?>") &&
+            !trimmedBefore.trimStart().startsWith("</")
+
+        val afterCaret = nText.substring(caret)
+        val trimmedAfterStart = afterCaret.trimStart { it == ' ' || it == '\t' }
+
+        return if (opensBody && trimmedAfterStart.startsWith("</")) {
+            val innerIndent = baseIndent + indentUnit
+            val insertion = "$innerIndent\n$baseIndent"
+            val updated = buildString(nText.length + insertion.length) {
+                append(nText, 0, caret)
+                append(insertion)
+                append(trimmedAfterStart)
+            }
+            next.copy(text = updated, selection = TextRange(caret + innerIndent.length), composition = null)
+        } else {
+            val nextIndent = if (opensBody) baseIndent + indentUnit else baseIndent
+            if (nextIndent.isEmpty()) return next
+            val updated = buildString(nText.length + nextIndent.length) {
+                append(nText, 0, caret)
+                append(nextIndent)
+                append(afterCaret)
+            }
+            next.copy(text = updated, selection = TextRange(caret + nextIndent.length), composition = null)
+        }
+    }
+
     // Encuentra el par de apertura/cierre (<tag ...> y </tag>) si el cursor está tocando alguno de los dos.
     // Devuelve los rangos de cabecera de apertura (<tag) y cierre (</tag>) para resaltado sutil.
     fun findMatchingTagPair(source: String, cursor: Int): Pair<TextRange, TextRange>? {

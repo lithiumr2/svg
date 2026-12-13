@@ -20,15 +20,18 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.core.view.WindowCompat
 import com.lithiumr2.svgeditor.editor.CachedTabState
+import com.lithiumr2.svgeditor.editor.ColorPalette
 import com.lithiumr2.svgeditor.editor.EditorPreferences
 import com.lithiumr2.svgeditor.editor.FolderSessionCache
 import com.lithiumr2.svgeditor.editor.PrivateAppState
 import com.lithiumr2.svgeditor.editor.PrivateSessionStore
 import com.lithiumr2.svgeditor.editor.ProjectWorkspace
 import com.lithiumr2.svgeditor.editor.SvgColorUtils
+import com.lithiumr2.svgeditor.editor.SvgPaletteParser
 import com.lithiumr2.svgeditor.editor.SvgTabDocument
 import com.lithiumr2.svgeditor.editor.SvgTemplates
 import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
+import com.lithiumr2.svgeditor.editor.WorkspacePaletteFile
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.editor.WorkspaceTreeSnapshot
 import com.lithiumr2.svgeditor.ui.SvgEditorScreen
@@ -76,6 +79,7 @@ class MainActivity : ComponentActivity() {
                 var workspaceFolders by remember { mutableStateOf<List<WorkspaceFolderNode>>(emptyList()) }
                 var workspaceFiles by remember { mutableStateOf<List<WorkspaceSvgFile>>(emptyList()) }
                 var workspaceColors by remember { mutableStateOf<List<String>>(emptyList()) }
+                var workspacePalettes by remember { mutableStateOf<List<ColorPalette>>(emptyList()) }
                 var expandedFolderUris by remember { mutableStateOf<Set<String>>(emptySet()) }
 
                 var tabs by remember { mutableStateOf<List<SvgTabDocument>>(emptyList()) }
@@ -148,6 +152,20 @@ class MainActivity : ComponentActivity() {
                     return unique.values.toList()
                 }
 
+                // Lee y analiza archivos de paleta detectados dentro de la carpeta SAF (.pallete, .gpl, .pal, .tres, .aco, .ase, etc.).
+                fun collectWorkspacePalettes(paletteFiles: List<WorkspacePaletteFile>): List<ColorPalette> {
+                    return paletteFiles.mapNotNull { entry ->
+                        val bytes = workspace.readBytes(entry.documentUri) ?: return@mapNotNull null
+                        SvgPaletteParser.parseBytes(
+                            id = "ws:${entry.documentUri}",
+                            fileName = entry.name,
+                            bytes = bytes,
+                            source = "workspace",
+                            relativePath = entry.relativePath
+                        )
+                    }
+                }
+
                 fun refreshWorkspacePaletteAsync(files: List<WorkspaceSvgFile>) {
                     ioScope.launch {
                         val palette = collectWorkspacePalette(files)
@@ -171,6 +189,7 @@ class MainActivity : ComponentActivity() {
                     workspaceFolders = emptyList()
                     workspaceFiles = emptyList()
                     workspaceColors = emptyList()
+                    workspacePalettes = emptyList()
                     expandedFolderUris = emptySet()
                     tabs = emptyList()
                     activeTabId = null
@@ -238,6 +257,7 @@ class MainActivity : ComponentActivity() {
                             it.fileUri?.toString() == session?.activeFileUri
                         }?.id ?: restoredTabs.firstOrNull()?.id
                         val palette = collectWorkspacePalette(snapshot.files)
+                        val loadedPalettes = collectWorkspacePalettes(snapshot.palettes)
 
                         withContext(Dispatchers.Main) {
                             folderUri = treeUri
@@ -246,6 +266,7 @@ class MainActivity : ComponentActivity() {
                             folderNotice = null
                             applySnapshot(snapshot)
                             workspaceColors = palette
+                            workspacePalettes = loadedPalettes
                             expandedFolderUris = restoredExpanded
                             tabs = restoredTabs
                             activeTabId = restoredActiveId
@@ -302,10 +323,12 @@ class MainActivity : ComponentActivity() {
                         }
 
                         val palette = collectWorkspacePalette(snapshot.files)
+                        val loadedPalettes = collectWorkspacePalettes(snapshot.palettes)
 
                         withContext(Dispatchers.Main) {
                             applySnapshot(snapshot)
                             workspaceColors = palette
+                            workspacePalettes = loadedPalettes
                             if (removedTabIds.isNotEmpty() ||
                                 reloadedFromDisk.isNotEmpty() ||
                                 baselineSynced.isNotEmpty()
@@ -424,6 +447,48 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val importPaletteLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { pickedUri ->
+                    if (pickedUri != null) {
+                        ioScope.launch {
+                            val displayName = workspace.queryDisplayName(pickedUri) ?: "paleta.pallete"
+                            val bytes = workspace.readBytes(pickedUri)
+                            val parsed = if (bytes != null) {
+                                SvgPaletteParser.parseBytes(
+                                    id = "imp:${displayName.lowercase()}:${System.currentTimeMillis()}",
+                                    fileName = displayName,
+                                    bytes = bytes,
+                                    source = "imported"
+                                )
+                            } else {
+                                null
+                            }
+                            withContext(Dispatchers.Main) {
+                                if (parsed == null) {
+                                    statusNotice = "No se reconocieron colores en $displayName"
+                                } else {
+                                    val nextImported = privateState.importedPalettes.filterNot {
+                                        it.name.equals(parsed.name, ignoreCase = true) &&
+                                            it.formatLabel == parsed.formatLabel
+                                    } + parsed
+                                    persistPrivateStateAsync(
+                                        privateState.copy(
+                                            importedPalettes = nextImported,
+                                            selectedPaletteId = parsed.id
+                                        )
+                                    )
+                                    statusNotice = "Paleta cargada: ${parsed.name} (${parsed.colors.size})"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val allPalettes = remember(workspacePalettes, privateState.importedPalettes) {
+                    workspacePalettes + privateState.importedPalettes
+                }
+
                 SvgEditorScreen(
                     isInitializing = isInitializing,
                     hasFolder = folderUri != null,
@@ -434,6 +499,8 @@ class MainActivity : ComponentActivity() {
                     workspaceFolders = workspaceFolders,
                     workspaceFiles = workspaceFiles,
                     workspaceColors = workspaceColors,
+                    palettes = allPalettes,
+                    selectedPaletteId = privateState.selectedPaletteId,
                     expandedFolderUris = expandedFolderUris,
                     tabs = tabs,
                     activeTab = activeTab,
@@ -787,6 +854,55 @@ class MainActivity : ComponentActivity() {
                     },
                     onUpdatePreferences = { nextPrefs: EditorPreferences ->
                         persistPrivateStateAsync(privateState.copy(preferences = nextPrefs))
+                    },
+                    onSelectPalette = { palId ->
+                        persistPrivateStateAsync(privateState.copy(selectedPaletteId = palId))
+                        if (palId != null) {
+                            allPalettes.firstOrNull { it.id == palId }?.let { pal ->
+                                statusNotice = "Paleta activa: ${pal.name} (${pal.colors.size})"
+                            }
+                        }
+                    },
+                    onImportPalette = {
+                        importPaletteLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRemoveImportedPalette = { palId ->
+                        val nextImported = privateState.importedPalettes.filterNot { it.id == palId }
+                        val nextSelected = if (privateState.selectedPaletteId == palId) {
+                            null
+                        } else {
+                            privateState.selectedPaletteId
+                        }
+                        persistPrivateStateAsync(
+                            privateState.copy(
+                                importedPalettes = nextImported,
+                                selectedPaletteId = nextSelected
+                            )
+                        )
+                    },
+                    onSavePaletteFile = { stem, colors ->
+                        val tree = folderUri ?: return@SvgEditorScreen
+                        ioScope.launch {
+                            val content = SvgPaletteParser.formatAsPalleteText(colors, stem)
+                            val saved = workspace.createOrUpdatePaletteFile(tree, stem, content)
+                            val refreshed = workspace.scanWorkspaceTree(tree)
+                            val loadedPalettes = refreshed?.let { collectWorkspacePalettes(it.palettes) }
+                            withContext(Dispatchers.Main) {
+                                if (refreshed != null) {
+                                    applySnapshot(refreshed)
+                                }
+                                if (loadedPalettes != null) {
+                                    workspacePalettes = loadedPalettes
+                                }
+                                if (saved != null) {
+                                    val newId = "ws:${saved.documentUri}"
+                                    persistPrivateStateAsync(privateState.copy(selectedPaletteId = newId))
+                                    statusNotice = "Paleta guardada: ${saved.name}"
+                                } else {
+                                    statusNotice = "No se pudo guardar .pallete en la carpeta"
+                                }
+                            }
+                        }
                     }
                 )
             }

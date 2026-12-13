@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,19 +42,28 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.lithiumr2.svgeditor.editor.ColorPalette
 import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 import kotlin.math.roundToInt
 
-// Selector de color sobrio en escala de grises con interruptor explícito para canal alfa (#RRGGBBAA).
-// Si el interruptor está desactivado, garantiza siempre salida de 6 dígitos (#RRGGBB).
+// Selector de color sobrio en escala de grises con interruptor explícito para canal alfa (#RRGGBBAA),
+// selector de paletas multi-formato (.pallete, .gpl, .pal, .hex, .tres, .aco, .ase, etc.) y copia rápida.
 @Composable
 fun ColorPickerDialog(
     initialHex: String,
     projectPalette: List<String>,
+    palettes: List<ColorPalette> = emptyList(),
+    selectedPaletteId: String? = null,
+    onSelectPalette: (String?) -> Unit = {},
+    onImportPalette: () -> Unit = {},
+    onRemoveImportedPalette: (String) -> Unit = {},
+    onSavePaletteFile: ((String, List<String>) -> Unit)? = null,
+    onCopyHex: ((String) -> Unit)? = null,
     onApply: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -82,6 +93,11 @@ fun ColorPickerDialog(
         SvgColorUtils.parseComposeColor(initialNormalized) ?: GrayPalette.TextMuted
     }
 
+    val activePalette = remember(palettes, selectedPaletteId) {
+        if (selectedPaletteId == null) null else palettes.firstOrNull { it.id == selectedPaletteId }
+    }
+    val displayedColors = activePalette?.colors ?: projectPalette
+
     fun updateFromHsva(next: SvgColorUtils.HsvaColor, nextIncludeAlpha: Boolean = includeAlpha) {
         hsva = next
         includeAlpha = nextIncludeAlpha
@@ -92,8 +108,10 @@ fun ColorPickerDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 640.dp)
                 .background(GrayPalette.BgSurface, RoundedCornerShape(4.dp))
                 .border(1.dp, GrayPalette.Border, RoundedCornerShape(4.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -131,7 +149,7 @@ fun ColorPickerDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(144.dp)
+                    .height(136.dp)
                     .clip(RoundedCornerShape(3.dp))
                     .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                     .pointerInput(hsva.hue, hsva.alpha, includeAlpha) {
@@ -227,7 +245,7 @@ fun ColorPickerDialog(
                         val nextAlpha = if (nextAlphaMode) hsva.alpha else 1f
                         updateFromHsva(hsva.copy(alpha = nextAlpha), nextAlphaMode)
                     }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -312,11 +330,11 @@ fun ColorPickerDialog(
                 }
             }
 
-            // Campo editable de código Hex + formato resultante
+            // Campo editable de código Hex + copia rápida al portapapeles
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "HEX",
@@ -355,53 +373,218 @@ fun ColorPickerDialog(
                         .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                         .padding(horizontal = 10.dp, vertical = 7.dp)
                 )
+                if (onCopyHex != null) {
+                    Box(
+                        modifier = Modifier
+                            .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                            .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                            .clickable { onCopyHex(currentOutputHex) }
+                            .padding(horizontal = 9.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Copiar",
+                            color = GrayPalette.TextPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
             }
 
-            // Fila rápida de colores usados en el archivo y carpeta
-            if (projectPalette.isNotEmpty()) {
-                HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Bloque de paletas: SVGs del proyecto + paletas cargadas (.pallete, .gpl, .pal, .hex, .tres, .aco, .ase, etc.)
+            HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        text = "COLORES DEL ARCHIVO / CARPETA",
+                        text = "PALETAS",
                         color = GrayPalette.TextMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 9.5.sp
                     )
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        projectPalette.forEach { hexItem ->
-                            val swatchColor = SvgColorUtils.parseComposeColor(hexItem) ?: return@forEach
-                            val itemHasAlpha = hexItem.removePrefix("#").length == 8 &&
-                                !hexItem.uppercase().endsWith("FF")
-                            Row(
+                        if (activePalette == null && projectPalette.isNotEmpty() && onSavePaletteFile != null) {
+                            Box(
                                 modifier = Modifier
                                     .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
                                     .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                                     .clickable {
-                                        val nextAlphaMode = includeAlpha || itemHasAlpha
-                                        val nextHsva = SvgColorUtils.hexToHsva(hexItem)
-                                        updateFromHsva(
-                                            if (nextAlphaMode) nextHsva else nextHsva.copy(alpha = 1f),
-                                            nextAlphaMode
-                                        )
+                                        onSavePaletteFile("paleta_proyecto", projectPalette)
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
                             ) {
-                                CheckerSwatch(color = swatchColor, modifier = Modifier.size(13.dp))
                                 Text(
-                                    text = hexItem,
+                                    text = "Guardar .pallete",
                                     color = GrayPalette.TextSecondary,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp
+                                    fontSize = 9.5.sp
                                 )
                             }
                         }
+                        Box(
+                            modifier = Modifier
+                                .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                                .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                                .clickable(onClick = onImportPalette)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "+ Importar",
+                                color = GrayPalette.TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+                }
+
+                // Selector de fuente de paleta activa
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isProjectActive = activePalette == null
+                    Box(
+                        modifier = Modifier
+                            .background(
+                                if (isProjectActive) GrayPalette.TextPrimary else GrayPalette.BgRoot,
+                                RoundedCornerShape(3.dp)
+                            )
+                            .border(
+                                1.dp,
+                                if (isProjectActive) GrayPalette.TextPrimary else GrayPalette.Border,
+                                RoundedCornerShape(3.dp)
+                            )
+                            .clickable { onSelectPalette(null) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Proyecto (${projectPalette.size})",
+                            color = if (isProjectActive) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    palettes.forEach { pal ->
+                        val isSelected = activePalette?.id == pal.id
+                        Row(
+                            modifier = Modifier
+                                .background(
+                                    if (isSelected) GrayPalette.TextPrimary else GrayPalette.BgRoot,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isSelected) GrayPalette.TextPrimary else GrayPalette.Border,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .clickable { onSelectPalette(pal.id) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "${pal.name} · ${pal.formatLabel} (${pal.colors.size})",
+                                color = if (isSelected) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pal.source == "imported") {
+                                Text(
+                                    text = "×",
+                                    color = if (isSelected) GrayPalette.BgRoot else GrayPalette.TextMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clickable { onRemoveImportedPalette(pal.id) }
+                                        .padding(horizontal = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Cuadrícula compacta de muestras reales de la paleta elegida
+                if (displayedColors.isEmpty()) {
+                    Text(
+                        text = "Sin colores detectados aún. Importa un .pallete, .gpl, .pal, .hex, .tres, .aco o .ase.",
+                        color = GrayPalette.TextMuted,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp
+                    )
+                } else {
+                    val activeNorm = SvgColorUtils.normalizeToRgbaHex(currentOutputHex)
+                    val rows = remember(displayedColors) { displayedColors.chunked(7) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 112.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        rows.forEach { rowColors ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                rowColors.forEach { hexItem ->
+                                    val swatchColor = SvgColorUtils.parseComposeColor(hexItem) ?: return@forEach
+                                    val itemNorm = SvgColorUtils.normalizeToRgbaHex(hexItem)
+                                    val isCurrent = activeNorm != null && itemNorm == activeNorm
+                                    val itemHasAlpha = hexItem.removePrefix("#").length == 8 &&
+                                        !hexItem.uppercase().endsWith("FF")
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .border(
+                                                width = if (isCurrent) 2.dp else 1.dp,
+                                                color = if (isCurrent) GrayPalette.TextBright else GrayPalette.Border,
+                                                shape = RoundedCornerShape(3.dp)
+                                            )
+                                            .clickable {
+                                                val nextAlphaMode = includeAlpha || itemHasAlpha
+                                                val nextHsva = SvgColorUtils.hexToHsva(hexItem)
+                                                updateFromHsva(
+                                                    if (nextAlphaMode) nextHsva else nextHsva.copy(alpha = 1f),
+                                                    nextAlphaMode
+                                                )
+                                            }
+                                            .padding(2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CheckerSwatch(
+                                            color = swatchColor,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (activePalette != null) {
+                        Text(
+                            text = (activePalette.relativePath ?: "Paleta importada") +
+                                " · ${activePalette.colors.size} colores",
+                            color = GrayPalette.TextMuted,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

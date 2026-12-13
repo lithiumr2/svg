@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
+import java.io.ByteArrayOutputStream
 
 data class WorkspaceFolderNode(
     val documentUri: Uri,
@@ -24,10 +26,20 @@ data class WorkspaceSvgFile(
     val depth: Int
 )
 
+data class WorkspacePaletteFile(
+    val documentUri: Uri,
+    val parentUri: Uri,
+    val name: String,
+    val relativePath: String,
+    val sizeBytes: Long,
+    val lastModified: Long
+)
+
 data class WorkspaceTreeSnapshot(
     val rootUri: Uri,
     val folders: List<WorkspaceFolderNode>,
-    val files: List<WorkspaceSvgFile>
+    val files: List<WorkspaceSvgFile>,
+    val palettes: List<WorkspacePaletteFile> = emptyList()
 )
 
 // Gestiona el árbol jerárquico de carpetas y archivos .svg dentro de SAF (OpenDocumentTree).
@@ -94,7 +106,7 @@ class ProjectWorkspace(private val context: Context) {
         return if (rel.isEmpty()) volumeLabel else "$volumeLabel/$rel"
     }
 
-    // Recorre recursivamente subcarpetas y .svg dentro del árbol SAF protegiendo contra ciclos.
+    // Recorre recursivamente subcarpetas, .svg y archivos de paleta dentro del árbol SAF protegiendo contra ciclos.
     // Incluye reintento para proveedores asíncronos (EXTRA_LOADING), respaldo sin proyección estricta
     // y lectura por DocumentFile para no omitir archivos en ningún proveedor SAF de Android.
     fun scanWorkspaceTree(treeUri: Uri): WorkspaceTreeSnapshot? {
@@ -104,6 +116,7 @@ class ProjectWorkspace(private val context: Context) {
         val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
         val folders = ArrayList<WorkspaceFolderNode>()
         val files = ArrayList<WorkspaceSvgFile>()
+        val palettes = ArrayList<WorkspacePaletteFile>()
         val visitedDirIds = HashSet<String>()
         val seenFileUris = HashSet<String>()
 
@@ -252,6 +265,7 @@ class ProjectWorkspace(private val context: Context) {
 
             val childFolders = ArrayList<Pair<String, WorkspaceFolderNode>>()
             val childFiles = ArrayList<WorkspaceSvgFile>()
+            val childPalettes = ArrayList<WorkspacePaletteFile>()
 
             for (entry in entries) {
                 val cleanName = entry.name.trim()
@@ -293,12 +307,28 @@ class ProjectWorkspace(private val context: Context) {
                                 depth = depth
                             )
                         )
+                    } else if (!isSvg &&
+                        SvgPaletteParser.isSupportedPaletteFileName(cleanName) &&
+                        entry.sizeBytes <= MAX_PALETTE_BYTES &&
+                        seenFileUris.add(entry.docUri.toString())
+                    ) {
+                        childPalettes.add(
+                            WorkspacePaletteFile(
+                                documentUri = entry.docUri,
+                                parentUri = parentDocUri,
+                                name = cleanName,
+                                relativePath = relPath,
+                                sizeBytes = entry.sizeBytes,
+                                lastModified = entry.lastModified
+                            )
+                        )
                     }
                 }
             }
 
             childFolders.sortBy { it.second.name.lowercase() }
             childFiles.sortBy { it.name.lowercase() }
+            childPalettes.sortBy { it.name.lowercase() }
 
             for ((childDocId, folderNode) in childFolders) {
                 folders.add(folderNode)
@@ -310,12 +340,13 @@ class ProjectWorkspace(private val context: Context) {
                 )
             }
             files.addAll(childFiles)
+            palettes.addAll(childPalettes)
             return true
         }
 
         val ok = scanDirectory(rootDocId, rootDocUri, "", 0)
         return if (ok) {
-            WorkspaceTreeSnapshot(rootUri = rootDocUri, folders = folders, files = files)
+            WorkspaceTreeSnapshot(rootUri = rootDocUri, folders = folders, files = files, palettes = palettes)
         } else {
             null
         }
@@ -508,6 +539,97 @@ class ProjectWorkspace(private val context: Context) {
         }.getOrDefault(0L)
     }
 
+    fun readBytes(uri: Uri, maxBytes: Int = MAX_PALETTE_BYTES.toInt()): ByteArray? {
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    val remaining = maxBytes - total
+                    if (remaining <= 0) break
+                    val toWrite = minOf(read, remaining)
+                    out.write(buf, 0, toWrite)
+                    total += toWrite
+                }
+                out.toByteArray()
+            }
+        }.getOrNull()
+    }
+
+    fun queryDisplayName(uri: Uri): String? {
+        val fromCursor = runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (fromCursor != null) return fromCursor
+
+        val fromDoc = runCatching { DocumentFile.fromSingleUri(context, uri)?.name }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (fromDoc != null) return fromDoc
+
+        return uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+    }
+
+    // Crea o actualiza un archivo .pallete en la raíz de la carpeta vinculada por SAF.
+    fun createOrUpdatePaletteFile(
+        treeUri: Uri,
+        preferredStem: String,
+        content: String
+    ): WorkspacePaletteFile? {
+        if (!isFolderAccessible(treeUri)) return null
+        val snapshot = scanWorkspaceTree(treeUri) ?: return null
+        val cleanStem = preferredStem.trim()
+            .removeSuffix(".pallete")
+            .removeSuffix(".palette")
+            .replace('/', '_')
+            .ifBlank { "paleta_proyecto" }
+        val fileName = "$cleanStem.pallete"
+
+        val existing = snapshot.palettes.firstOrNull {
+            it.parentUri == snapshot.rootUri && it.name.equals(fileName, ignoreCase = true)
+        }
+        if (existing != null) {
+            if (!writeText(existing.documentUri, content)) return null
+            return existing.copy(
+                sizeBytes = content.toByteArray(Charsets.UTF_8).size.toLong(),
+                lastModified = queryLastModified(existing.documentUri)
+            )
+        }
+
+        val createdUri = runCatching {
+            DocumentsContract.createDocument(
+                context.contentResolver,
+                snapshot.rootUri,
+                "text/plain",
+                fileName
+            )
+        }.getOrNull() ?: return null
+
+        if (!writeText(createdUri, content)) {
+            runCatching { DocumentsContract.deleteDocument(context.contentResolver, createdUri) }
+            return null
+        }
+
+        return WorkspacePaletteFile(
+            documentUri = createdUri,
+            parentUri = snapshot.rootUri,
+            name = fileName,
+            relativePath = fileName,
+            sizeBytes = content.toByteArray(Charsets.UTF_8).size.toLong(),
+            lastModified = queryLastModified(createdUri)
+        )
+    }
+
     fun readText(uri: Uri): String? {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
@@ -550,5 +672,9 @@ class ProjectWorkspace(private val context: Context) {
             n++
         }
         return "${baseName}_$n"
+    }
+
+    companion object {
+        private const val MAX_PALETTE_BYTES = 512L * 1024L
     }
 }

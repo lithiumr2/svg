@@ -43,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.lithiumr2.svgeditor.editor.ColorPalette
+import com.lithiumr2.svgeditor.editor.SvgColorUtils
 import com.lithiumr2.svgeditor.editor.WorkspaceFolderNode
 import com.lithiumr2.svgeditor.editor.WorkspaceSvgFile
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
@@ -112,10 +114,15 @@ fun ProjectDrawerContent(
         displayName: String,
         isDirectory: Boolean
     ) -> Unit,
-    onDeleteItem: (targetUri: Uri, isDirectory: Boolean) -> Unit
+    onDeleteItem: (targetUri: Uri, isDirectory: Boolean) -> Unit,
+    palettes: List<ColorPalette> = emptyList(),
+    selectedPaletteId: String? = null,
+    onSelectPalette: (ColorPalette) -> Unit = {},
+    onImportPalette: () -> Unit = {}
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var modalState by remember { mutableStateOf<DrawerModalState?>(null) }
+    var palettesExpanded by remember { mutableStateOf(false) }
 
     val visibleRows = remember(rootUri, folders, files, expandedFolderUris, searchQuery) {
         if (rootUri == null) {
@@ -321,6 +328,7 @@ fun ProjectDrawerContent(
         if (visibleRows.isEmpty()) {
             Box(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
                     .padding(20.dp),
                 contentAlignment = Alignment.Center
@@ -414,6 +422,117 @@ fun ProjectDrawerContent(
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+                }
+            }
+        }
+
+        // Sección compacta de paletas detectadas en carpeta o importadas
+        HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(GrayPalette.BgRoot)
+                .clickable { palettesExpanded = !palettesExpanded }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = if (palettesExpanded) EditorIcons.ChevronDown else EditorIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = GrayPalette.TextSecondary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Paletas (${palettes.size})",
+                    color = GrayPalette.TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                    .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                    .clickable(onClick = onImportPalette)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "+ Importar",
+                    color = GrayPalette.TextPrimary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
+        }
+
+        if (palettesExpanded) {
+            if (palettes.isEmpty()) {
+                Text(
+                    text = "Soporta .pallete, .gpl, .pal, .hex, .tres, .aco, .ase, .json, .css",
+                    color = GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp,
+                    lineHeight = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(GrayPalette.BgSurface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 152.dp)
+                        .verticalScroll(rememberScrollState())
+                        .background(GrayPalette.BgSurface)
+                ) {
+                    palettes.forEach { pal ->
+                        val isSelected = pal.id == selectedPaletteId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSelected) GrayPalette.BgHover else GrayPalette.BgSurface)
+                                .clickable { onSelectPalette(pal) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pal.name,
+                                    color = if (isSelected) GrayPalette.TextBright else GrayPalette.TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${pal.formatLabel} · ${pal.colors.size} colores",
+                                    color = GrayPalette.TextMuted,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                pal.colors.take(5).forEach { hex ->
+                                    val c = SvgColorUtils.parseComposeColor(hex) ?: return@forEach
+                                    CheckerSwatch(color = c, modifier = Modifier.size(11.dp))
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = 1.dp, color = GrayPalette.BorderSubtle)
+                    }
                 }
             }
         }

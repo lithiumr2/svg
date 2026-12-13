@@ -37,11 +37,13 @@ data class EditorPreferences(
 data class PrivateAppState(
     val activeFolderUri: String? = null,
     val preferences: EditorPreferences = EditorPreferences(),
-    val sessionsByFolder: Map<String, FolderSessionCache> = emptyMap()
+    val sessionsByFolder: Map<String, FolderSessionCache> = emptyMap(),
+    val importedPalettes: List<ColorPalette> = emptyList(),
+    val selectedPaletteId: String? = null
 )
 
 // Almacena exclusivamente metadatos privados de la app en context.filesDir:
-// carpeta vinculada, preferencias del editor/visor/motor C++ y estado de sesión por carpeta.
+// carpeta vinculada, preferencias del editor/visor/motor C++, paletas importadas y sesión por carpeta.
 // Nunca guarda contenido SVG ni el historial Undo/Redo en disco.
 class PrivateSessionStore(context: Context) {
 
@@ -159,10 +161,42 @@ class PrivateSessionStore(context: Context) {
             }
         }
 
+        val palettesArr = root.optJSONArray("importedPalettes")
+        val importedPalettes = ArrayList<ColorPalette>(palettesArr?.length() ?: 0)
+        if (palettesArr != null) {
+            for (i in 0 until palettesArr.length()) {
+                val pObj = palettesArr.optJSONObject(i) ?: continue
+                val pId = pObj.optString("id", "").trim()
+                val pName = pObj.optString("name", "").trim()
+                val pFmt = pObj.optString("formatLabel", "PAL").trim().ifEmpty { "PAL" }
+                val colorsArr = pObj.optJSONArray("colors") ?: continue
+                val colors = ArrayList<String>(colorsArr.length())
+                for (j in 0 until colorsArr.length()) {
+                    val rawHex = colorsArr.optString(j, "")
+                    val norm = SvgColorUtils.normalizeToRgbaHex(rawHex) ?: continue
+                    colors.add(SvgColorUtils.toCompactDisplayHex(norm))
+                }
+                if (pId.isNotEmpty() && pName.isNotEmpty() && colors.isNotEmpty()) {
+                    importedPalettes.add(
+                        ColorPalette(
+                            id = pId,
+                            name = pName,
+                            formatLabel = pFmt,
+                            source = "imported",
+                            colors = colors.distinctBy { it.lowercase() }
+                        )
+                    )
+                }
+            }
+        }
+        val selectedPaletteId = root.optString("selectedPaletteId", "").ifBlank { null }
+
         return PrivateAppState(
             activeFolderUri = activeFolder,
             preferences = preferences,
-            sessionsByFolder = sessionsMap
+            sessionsByFolder = sessionsMap,
+            importedPalettes = importedPalettes,
+            selectedPaletteId = selectedPaletteId
         )
     }
 
@@ -215,6 +249,26 @@ class PrivateSessionStore(context: Context) {
             sessionsObj.put(folderKey, sessionJson)
         }
         root.put("sessionsByFolder", sessionsObj)
+
+        if (state.importedPalettes.isNotEmpty()) {
+            val palettesArr = JSONArray()
+            state.importedPalettes.forEach { pal ->
+                val colorsArr = JSONArray()
+                pal.colors.forEach { colorsArr.put(it) }
+                palettesArr.put(
+                    JSONObject().apply {
+                        put("id", pal.id)
+                        put("name", pal.name)
+                        put("formatLabel", pal.formatLabel)
+                        put("colors", colorsArr)
+                    }
+                )
+            }
+            root.put("importedPalettes", palettesArr)
+        }
+        if (state.selectedPaletteId != null) {
+            root.put("selectedPaletteId", state.selectedPaletteId)
+        }
         return root
     }
 

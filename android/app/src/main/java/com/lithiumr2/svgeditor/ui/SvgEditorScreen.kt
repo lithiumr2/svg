@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.lithiumr2.svgeditor.editor.AutocompleteItem
 import com.lithiumr2.svgeditor.editor.CanvasBackground
+import com.lithiumr2.svgeditor.editor.ColorPalette
 import com.lithiumr2.svgeditor.editor.EditorPreferences
 import com.lithiumr2.svgeditor.editor.FoldRegion
 import com.lithiumr2.svgeditor.editor.HexColorSpan
@@ -112,6 +113,8 @@ fun SvgEditorScreen(
     workspaceFolders: List<WorkspaceFolderNode>,
     workspaceFiles: List<WorkspaceSvgFile>,
     workspaceColors: List<String>,
+    palettes: List<ColorPalette> = emptyList(),
+    selectedPaletteId: String? = null,
     expandedFolderUris: Set<String>,
     tabs: List<SvgTabDocument>,
     activeTab: SvgTabDocument?,
@@ -138,7 +141,11 @@ fun SvgEditorScreen(
     onFlushAutosave: () -> Unit,
     onRefreshOnResume: () -> Unit,
     onCopyText: (String, String) -> Unit,
-    onUpdatePreferences: (EditorPreferences) -> Unit
+    onUpdatePreferences: (EditorPreferences) -> Unit,
+    onSelectPalette: (String?) -> Unit = {},
+    onImportPalette: () -> Unit = {},
+    onRemoveImportedPalette: (String) -> Unit = {},
+    onSavePaletteFile: (String, List<String>) -> Unit = { _, _ -> }
 ) {
     if (isInitializing) {
         Box(
@@ -281,16 +288,25 @@ fun SvgEditorScreen(
         }
     }
 
-    // Combina los colores usados en el documento abierto con los de la carpeta para acceso en un toque.
+    // Combina los colores usados en el documento abierto con los de la carpeta y la paleta seleccionada.
     val activeDocumentColors = remember(hexColors) {
         hexColors
             .map { SvgColorUtils.toCompactDisplayHex(it.normalizedRgbaHex) }
             .distinctBy { it.lowercase() }
     }
-    val projectPalette = remember(activeDocumentColors, workspaceColors) {
+    val projectSvgsPalette = remember(activeDocumentColors, workspaceColors) {
         (activeDocumentColors + workspaceColors)
             .distinctBy { it.lowercase() }
-            .take(24)
+            .take(32)
+    }
+    val activeSelectedPalette = remember(palettes, selectedPaletteId) {
+        if (selectedPaletteId == null) null else palettes.firstOrNull { it.id == selectedPaletteId }
+    }
+    val projectPalette = remember(activeSelectedPalette, projectSvgsPalette) {
+        val selectedColors = activeSelectedPalette?.colors.orEmpty()
+        (selectedColors + projectSvgsPalette)
+            .distinctBy { it.lowercase() }
+            .take(32)
     }
 
     val activeHexAtCursor = remember(hexColors, activeTab?.textFieldValue?.selection) {
@@ -518,7 +534,14 @@ fun SvgEditorScreen(
                 onRenameItem = onRenameItem,
                 onDuplicateFile = onDuplicateFile,
                 onMoveItem = onMoveItem,
-                onDeleteItem = onDeleteItem
+                onDeleteItem = onDeleteItem,
+                palettes = palettes,
+                selectedPaletteId = selectedPaletteId,
+                onSelectPalette = { pal ->
+                    onSelectPalette(pal.id)
+                    scope.launch { drawerState.close() }
+                },
+                onImportPalette = onImportPalette
             )
         }
     ) {
@@ -734,6 +757,7 @@ fun SvgEditorScreen(
                                 searchMatches = if (showFindReplace) searchMatches else emptyList(),
                                 activeSearchIndex = activeSearchIndex,
                                 fontSizeSp = preferences.fontSizeSp,
+                                tabWidth = preferences.tabWidth,
                                 wordWrap = preferences.wordWrap,
                                 showLineNumbers = preferences.showLineNumbers,
                                 onValueChange = { next, nextFolded ->
@@ -883,7 +907,14 @@ fun SvgEditorScreen(
     if (activeColorTarget != null && activeTab != null) {
         ColorPickerDialog(
             initialHex = activeColorTarget.initialHex,
-            projectPalette = projectPalette,
+            projectPalette = projectSvgsPalette,
+            palettes = palettes,
+            selectedPaletteId = selectedPaletteId,
+            onSelectPalette = onSelectPalette,
+            onImportPalette = onImportPalette,
+            onRemoveImportedPalette = onRemoveImportedPalette,
+            onSavePaletteFile = onSavePaletteFile,
+            onCopyHex = { hex -> onCopyText(hex, "Color $hex copiado") },
             onApply = { chosenHex ->
                 val cur = latestActiveTab
                 if (cur != null) {

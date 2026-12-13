@@ -74,6 +74,7 @@ fun SvgCodeEditor(
     searchMatches: List<TextRange>,
     activeSearchIndex: Int,
     fontSizeSp: Int,
+    tabWidth: Int = 2,
     wordWrap: Boolean,
     showLineNumbers: Boolean,
     onValueChange: (TextFieldValue, Set<Int>?) -> Unit,
@@ -88,6 +89,7 @@ fun SvgCodeEditor(
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
     val latestValue by rememberUpdatedState(value)
+    val latestTabWidth by rememberUpdatedState(tabWidth)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
 
     // Proyecta solo las líneas visibles al plegar bloques (<g>, <defs>, #region)
@@ -345,7 +347,16 @@ fun SvgCodeEditor(
                     onValueChange = { nextVisible ->
                         val activeProjection = latestProjection
                         if (!activeProjection.hasActiveFolds) {
-                            val smartNext = SvgCodeTools.applySmartEqualsInput(latestValue, nextVisible)
+                            val afterEnter = SvgCodeTools.applySmartEnterIndent(
+                                latestValue,
+                                nextVisible,
+                                latestTabWidth
+                            )
+                            val smartNext = if (afterEnter != nextVisible) {
+                                afterEnter
+                            } else {
+                                SvgCodeTools.applySmartEqualsInput(latestValue, nextVisible)
+                            }
                             latestOnValueChange(smartNext, null)
                         } else {
                             val reconciled = CodeFoldingEngine.reconcileEdit(
@@ -366,7 +377,16 @@ fun SvgCodeEditor(
                                 text = reconciled.fullText,
                                 selection = mappedSel
                             )
-                            val smartFull = SvgCodeTools.applySmartEqualsInput(latestValue, fullCandidate)
+                            val afterEnter = SvgCodeTools.applySmartEnterIndent(
+                                latestValue,
+                                fullCandidate,
+                                latestTabWidth
+                            )
+                            val smartFull = if (afterEnter != fullCandidate) {
+                                afterEnter
+                            } else {
+                                SvgCodeTools.applySmartEqualsInput(latestValue, fullCandidate)
+                            }
                             latestOnValueChange(smartFull, reconciled.nextFoldedLines)
                         }
                     },
@@ -414,70 +434,89 @@ fun SvgCodeEditor(
                 )
             }
 
-            // Insignia clicable [···] al final de líneas plegadas y muestras de color reales por línea.
+            // Insignia clicable [···] al final de líneas plegadas y muestras de color alineadas por línea visual.
             val layout = textLayoutResult
             val effectiveScrollX = if (wordWrap) 0 else horizontalScroll.value
-            val hexByLine = remember(visibleHexSpans) {
-                visibleHexSpans.groupBy { it.first.line }
-            }
 
             if (layout != null) {
+                val maxLen = layout.layoutInput.text.length
+                val maxVisLine = (layout.lineCount - 1).coerceAtLeast(0)
+                val foldedVisualLines = LinkedHashMap<Int, Int>()
+                val lineIndexByNum = HashMap<Int, Int>(projection.visibleLines.size)
+
                 projection.visibleLines.forEachIndexed { visIdx, entry ->
-                    val layoutLine = wrappedRowMetrics.first?.getOrNull(visIdx) ?: visIdx
-                    if (layoutLine >= layout.lineCount) return@forEachIndexed
-                    val lineHexes = hexByLine[entry.lineNumber].orEmpty()
-                    if (!entry.isFolded && lineHexes.isEmpty()) return@forEachIndexed
-
-                    val lineY = layout.getLineTop(layoutLine) + padPx + 2f - verticalScroll.value
-                    if (lineY <= -lineHeightPx || lineY >= containerHeightPx) return@forEachIndexed
-
-                    var nextX = layout.getLineRight(layoutLine) + padPx + 6f - effectiveScrollX
-
+                    lineIndexByNum[entry.lineNumber] = visIdx
                     if (entry.isFolded) {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(nextX.roundToInt(), lineY.roundToInt()) }
-                                .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
-                                .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
-                                .clickable { onToggleFold(entry.lineNumber) }
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "···",
-                                color = GrayPalette.TextSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp
-                            )
+                        val layoutLine = wrappedRowMetrics.first?.getOrNull(visIdx) ?: visIdx
+                        if (layoutLine < layout.lineCount) {
+                            foldedVisualLines[layoutLine] = entry.lineNumber
                         }
+                    }
+                }
+
+                foldedVisualLines.forEach { (layoutLine, lineNumber) ->
+                    val lineY = layout.getLineTop(layoutLine) + padPx + 2f - verticalScroll.value
+                    if (lineY <= -lineHeightPx || lineY >= containerHeightPx) return@forEach
+                    val badgeX = layout.getLineRight(layoutLine) + padPx + 6f - effectiveScrollX
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(badgeX.roundToInt(), lineY.roundToInt()) }
+                            .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
+                            .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                            .clickable { onToggleFold(lineNumber) }
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "···",
+                            color = GrayPalette.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                val hexByVisualLine = visibleHexSpans.groupBy { (span, visRange, _) ->
+                    if (wordWrap && maxLen > 0) {
+                        layout.getLineForOffset((visRange.max - 1).coerceIn(0, maxLen - 1))
+                            .coerceIn(0, maxVisLine)
+                    } else {
+                        lineIndexByNum[span.line] ?: 0
+                    }
+                }
+
+                hexByVisualLine.forEach { (visLine, lineHexes) ->
+                    if (visLine !in 0 until layout.lineCount) return@forEach
+                    val lineY = layout.getLineTop(visLine) + padPx + 1f - verticalScroll.value
+                    if (lineY <= -lineHeightPx || lineY >= containerHeightPx) return@forEach
+
+                    var nextX = layout.getLineRight(visLine) + padPx + 6f - effectiveScrollX
+                    if (foldedVisualLines.containsKey(visLine)) {
                         nextX += with(density) { 30.dp.toPx() }
                     }
-
-                    if (lineHexes.isNotEmpty()) {
-                        val swatchesW = with(density) { (lineHexes.size * 18 + 6).dp.toPx() }
-                        val clampedX = if (wordWrap) {
-                            nextX.coerceIn(padPx, (containerWidthPx - swatchesW - 4f).coerceAtLeast(padPx))
-                        } else {
-                            nextX
-                        }
-                        Row(
-                            modifier = Modifier
-                                .offset { IntOffset(clampedX.roundToInt(), lineY.roundToInt()) },
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            lineHexes.forEach { (span, _, color) ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { onClickHexColor(span) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CheckerSwatch(
-                                        color = color,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
+                    val swatchesW = with(density) { (lineHexes.size * 22 + 6).dp.toPx() }
+                    val clampedX = if (wordWrap) {
+                        nextX.coerceIn(padPx, (containerWidthPx - swatchesW - 4f).coerceAtLeast(padPx))
+                    } else {
+                        nextX
+                    }
+                    Row(
+                        modifier = Modifier
+                            .offset { IntOffset(clampedX.roundToInt(), lineY.roundToInt()) },
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        lineHexes.forEach { (span, _, color) ->
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 20.dp, height = 18.dp)
+                                    .clickable { onClickHexColor(span) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CheckerSwatch(
+                                    color = color,
+                                    modifier = Modifier.size(13.dp)
+                                )
                             }
                         }
                     }

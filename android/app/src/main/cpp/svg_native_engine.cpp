@@ -33,7 +33,15 @@ struct JniUtf8Guard {
     }
 };
 
+// Atributo individual de un nodo SVG conservando el nombre original (por ejemplo stroke-width o viewBox).
+struct SvgNodeAttr {
+    std::string name;
+    std::string value;
+};
+
 struct SvgNode {
+    int index;
+    int parentIndex;
     std::string tag;
     std::string id;
     int startLine;
@@ -41,6 +49,13 @@ struct SvgNode {
     int depth;
     bool hidden;
     bool selfClosing;
+    bool multilineTag;
+    int startOffset;         // Índice UTF-16 de '<' de apertura
+    int endOffset;           // Índice UTF-16 justo tras '/>' o '</tag>'
+    int openTagEndOffset;    // Índice UTF-16 justo tras '>' o '/>' de la etiqueta de apertura
+    int closeTagStartOffset; // Índice UTF-16 de '<' en '</tag>', o -1 si es autocierre/sin cierre
+    std::string textContent;
+    std::vector<SvgNodeAttr> attrs;
 };
 
 struct FoldRegion {
@@ -55,6 +70,8 @@ struct OpenFrame {
     int line;
     int col;
     size_t nodeIndex;
+    size_t openTagEndByteIdx;
+    bool hasChildElement;
 };
 
 struct RegionFrame {
@@ -112,6 +129,25 @@ std::string trimAscii(const std::string& s) {
         --end;
     }
     return s.substr(start, end - start);
+}
+
+// Elimina comentarios <!-- ... --> antes de leer el texto interno de un nodo hoja (<text>, <title>).
+std::string extractPlainTextWithoutComments(const std::string& inner) {
+    std::string cleaned;
+    cleaned.reserve(inner.size());
+    size_t pos = 0;
+    while (pos < inner.size()) {
+        size_t cStart = inner.find("<!--", pos);
+        if (cStart == std::string::npos) {
+            cleaned.append(inner, pos, inner.size() - pos);
+            break;
+        }
+        cleaned.append(inner, pos, cStart - pos);
+        size_t cEnd = inner.find("-->", cStart + 4);
+        if (cEnd == std::string::npos) break;
+        pos = cEnd + 3;
+    }
+    return trimAscii(cleaned);
 }
 
 std::string escapeJson(const std::string& input) {
@@ -198,10 +234,23 @@ ViewBoxData parseViewBoxAttrs(
     return out;
 }
 
+inline int utf16StepForByte(unsigned char ch) {
+    if (ch < 0x80) return 1;
+    if ((ch & 0xC0) == 0x80) return 0; // Byte de continuación UTF-8
+    if ((ch & 0xF8) == 0xF0) return 2; // Plano suplementario UTF-16 (4 bytes UTF-8)
+    return 1;                          // Secuencias de 2 o 3 bytes UTF-8
+}
+
 // Avanza el puntero UTF-8 actualizando línea, columna y desplazamiento UTF-16.
 // En Java/Kotlin, los índices de String son unidades UTF-16: un carácter de 4 bytes
 // en UTF-8 ocupa 2 unidades UTF-16 (par subrogado) y los bytes de continuación 0.
-inline void advancePos(const std::string& xml, size_t& idx, int& line, int& col) {
+inline void advancePos(
+    const std::string& xml,
+    size_t& idx,
+    int& line,
+    int& col,
+    int& utf16Pos
+) {
     unsigned char ch = static_cast<unsigned char>(xml[idx]);
     if (ch == '\n') {
         ++line;
@@ -209,14 +258,8 @@ inline void advancePos(const std::string& xml, size_t& idx, int& line, int& col)
     } else if ((ch & 0xC0) != 0x80) {
         ++col;
     }
+    utf16Pos += utf16StepForByte(ch);
     ++idx;
-}
-
-inline int utf16StepForByte(unsigned char ch) {
-    if (ch < 0x80) return 1;
-    if ((ch & 0xC0) == 0x80) return 0; // Byte de continuación UTF-8
-    if ((ch & 0xF8) == 0xF0) return 2; // Plano suplementario UTF-16 (4 bytes UTF-8)
-    return 1;                          // Secuencias de 2 o 3 bytes UTF-8
 }
 
 inline bool isHexDigitAscii(char c) {
@@ -326,8 +369,9 @@ std::vector<HexColorMatch> scanHexColorsNative(const std::string& xml) {
     return matches;
 }
 
-// Analiza el documento XML/SVG en un solo recorrido lineal:
-// valida etiquetas con (línea, columna), extrae viewBox, nodos y bloques plegables (#region y etiquetas).
+// Analiza el documento XML/SVG en un solo recorrido lineal O(n):
+// valida etiquetas con (línea, columna), extrae viewBox, jerarquía de bloques con sus
+// atributos y rangos UTF-16 exactos para mutar el código sin perder comentarios ni formato.
 std::string analyzeSvgToJson(const std::string& xml) {
     std::vector<SvgNode> nodes;
     std::vector<OpenFrame> stack;
@@ -346,6 +390,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
     int line = 1;
     int col = 1;
+    int utf16Pos = 0;
     size_t i = 0;
     const size_t n = xml.size();
 
@@ -360,7 +405,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
     while (i < n) {
         if (xml[i] != '<') {
-            advancePos(xml, i, line, col);
+            advancePos(xml, i, line, col, utf16Pos);
             continue;
         }
 
@@ -392,7 +437,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
             }
 
             size_t target = closePos + 3;
-            while (i < target) advancePos(xml, i, line, col);
+            while (i < target) advancePos(xml, i, line, col, utf16Pos);
             continue;
         }
 
@@ -406,7 +451,7 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 break;
             }
             size_t target = closePos + 2;
-            while (i < target) advancePos(xml, i, line, col);
+            while (i < target) advancePos(xml, i, line, col, utf16Pos);
             continue;
         }
 
@@ -420,13 +465,15 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 break;
             }
             size_t target = closePos + 3;
-            while (i < target) advancePos(xml, i, line, col);
+            while (i < target) advancePos(xml, i, line, col, utf16Pos);
             continue;
         }
 
+        size_t tagByteStart = i;
+        int tagStartUtf16 = utf16Pos;
         int tagStartLine = line;
         int tagStartCol = col;
-        advancePos(xml, i, line, col); // Salta '<'
+        advancePos(xml, i, line, col, utf16Pos); // Salta '<'
 
         if (i >= n) {
             setError(tagStartLine, tagStartCol, "Etiqueta incompleta al final");
@@ -436,12 +483,12 @@ std::string analyzeSvgToJson(const std::string& xml) {
         bool isClosing = false;
         if (xml[i] == '/') {
             isClosing = true;
-            advancePos(xml, i, line, col);
+            advancePos(xml, i, line, col, utf16Pos);
         }
 
         size_t nameStart = i;
         while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) && xml[i] != '>' && xml[i] != '/') {
-            advancePos(xml, i, line, col);
+            advancePos(xml, i, line, col, utf16Pos);
         }
         std::string tagName = xml.substr(nameStart, i - nameStart);
         if (tagName.empty()) {
@@ -451,13 +498,13 @@ std::string analyzeSvgToJson(const std::string& xml) {
 
         if (isClosing) {
             while (i < n && xml[i] != '>') {
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
             }
             if (i >= n) {
                 setError(tagStartLine, tagStartCol, "Cierre </" + tagName + "> sin '>'");
                 break;
             }
-            advancePos(xml, i, line, col); // Salta '>'
+            advancePos(xml, i, line, col, utf16Pos); // Salta '>'
 
             if (stack.empty()) {
                 setError(tagStartLine, tagStartCol, "Cierre inesperado </" + tagName + ">");
@@ -470,11 +517,19 @@ std::string analyzeSvgToJson(const std::string& xml) {
             } else {
                 OpenFrame open = stack.back();
                 stack.pop_back();
-                nodes[open.nodeIndex].endLine = line;
-                std::string lowerTag = toLowerAscii(nodes[open.nodeIndex].tag);
+                SvgNode& closedNode = nodes[open.nodeIndex];
+                closedNode.endLine = line;
+                closedNode.closeTagStartOffset = tagStartUtf16;
+                closedNode.endOffset = utf16Pos;
+                if (!open.hasChildElement && tagByteStart >= open.openTagEndByteIdx) {
+                    closedNode.textContent = extractPlainTextWithoutComments(
+                        xml.substr(open.openTagEndByteIdx, tagByteStart - open.openTagEndByteIdx)
+                    );
+                }
+
+                std::string lowerTag = toLowerAscii(closedNode.tag);
                 // Solo pliega contenedores estructurales multilínea (<g>, <defs>, <symbol>, gradientes, etc.).
                 if (line > open.line && isStructuralFoldTag(lowerTag)) {
-                    const SvgNode& closedNode = nodes[open.nodeIndex];
                     std::string label = "<" + closedNode.tag + (closedNode.id.empty() ? "" : "#" + closedNode.id) + ">";
                     folds.push_back(FoldRegion{open.line, line, label, "tag"});
                 }
@@ -482,31 +537,32 @@ std::string analyzeSvgToJson(const std::string& xml) {
             continue;
         }
 
-        // Etiqueta de apertura o autocierre: lee atributos respetando comillas.
+        // Etiqueta de apertura o autocierre: lee atributos respetando comillas y orden original.
         std::string idAttr;
         std::string displayAttr;
         std::string vbAttr;
         std::string wAttr;
         std::string hAttr;
+        std::vector<SvgNodeAttr> nodeAttrs;
         bool selfClosing = false;
         bool closedTag = false;
 
         while (i < n) {
             char ch = xml[i];
             if (std::isspace(static_cast<unsigned char>(ch))) {
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
                 continue;
             }
             if (ch == '/' && i + 1 < n && xml[i + 1] == '>') {
                 selfClosing = true;
                 closedTag = true;
-                advancePos(xml, i, line, col);
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
+                advancePos(xml, i, line, col, utf16Pos);
                 break;
             }
             if (ch == '>') {
                 closedTag = true;
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
                 break;
             }
             if (ch == '<') {
@@ -517,45 +573,49 @@ std::string analyzeSvgToJson(const std::string& xml) {
             size_t attrStart = i;
             while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) &&
                    xml[i] != '=' && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') {
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
             }
-            std::string attrName = toLowerAscii(xml.substr(attrStart, i - attrStart));
+            std::string rawAttrName = xml.substr(attrStart, i - attrStart);
+            std::string attrName = toLowerAscii(rawAttrName);
 
             while (i < n && std::isspace(static_cast<unsigned char>(xml[i]))) {
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
             }
 
             std::string attrValue;
             if (i < n && xml[i] == '=') {
-                advancePos(xml, i, line, col);
+                advancePos(xml, i, line, col, utf16Pos);
                 while (i < n && std::isspace(static_cast<unsigned char>(xml[i]))) {
-                    advancePos(xml, i, line, col);
+                    advancePos(xml, i, line, col, utf16Pos);
                 }
                 if (i < n && (xml[i] == '"' || xml[i] == '\'')) {
                     char quote = xml[i];
                     int quoteLine = line;
                     int quoteCol = col;
-                    advancePos(xml, i, line, col);
+                    advancePos(xml, i, line, col, utf16Pos);
                     size_t valStart = i;
                     while (i < n && xml[i] != quote) {
-                        advancePos(xml, i, line, col);
+                        advancePos(xml, i, line, col, utf16Pos);
                     }
                     if (i >= n) {
                         setError(quoteLine, quoteCol, "Comilla sin cerrar en " + attrName);
                         break;
                     }
                     attrValue = xml.substr(valStart, i - valStart);
-                    advancePos(xml, i, line, col); // Salta comilla de cierre
+                    advancePos(xml, i, line, col, utf16Pos); // Salta comilla de cierre
                 }
-            } else if (attrName.empty()) {
-                advancePos(xml, i, line, col);
+            } else if (rawAttrName.empty()) {
+                advancePos(xml, i, line, col, utf16Pos);
             }
 
-            if (attrName == "id") idAttr = attrValue;
-            else if (attrName == "display") displayAttr = toLowerAscii(trimAscii(attrValue));
-            else if (attrName == "viewbox") vbAttr = attrValue;
-            else if (attrName == "width") wAttr = attrValue;
-            else if (attrName == "height") hAttr = attrValue;
+            if (!rawAttrName.empty()) {
+                nodeAttrs.push_back(SvgNodeAttr{rawAttrName, attrValue});
+                if (attrName == "id") idAttr = attrValue;
+                else if (attrName == "display") displayAttr = toLowerAscii(trimAscii(attrValue));
+                else if (attrName == "viewbox") vbAttr = attrValue;
+                else if (attrName == "width") wAttr = attrValue;
+                else if (attrName == "height") hAttr = attrValue;
+            }
         }
 
         if (!closedTag) {
@@ -574,19 +634,37 @@ std::string analyzeSvgToJson(const std::string& xml) {
             }
         }
 
+        // Si ya hay un contenedor abierto en la pila, lo marcamos como padre con hijos.
+        int parentIdx = -1;
+        if (!stack.empty()) {
+            stack.back().hasChildElement = true;
+            parentIdx = static_cast<int>(stack.back().nodeIndex);
+        }
+
         size_t nodeIdx = nodes.size();
+        int openEndUtf16 = utf16Pos;
+        bool isMultilineTag = (line > tagStartLine);
         nodes.push_back(SvgNode{
+            static_cast<int>(nodeIdx),
+            parentIdx,
             tagName,
             idAttr,
             tagStartLine,
             line,
             static_cast<int>(stack.size()),
             displayAttr == "none",
-            selfClosing
+            selfClosing,
+            isMultilineTag,
+            tagStartUtf16,
+            openEndUtf16,
+            openEndUtf16,
+            -1,
+            "",
+            std::move(nodeAttrs)
         });
 
         if (!selfClosing) {
-            stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx});
+            stack.push_back(OpenFrame{tagName, tagStartLine, tagStartCol, nodeIdx, i, false});
         }
     }
 
@@ -624,14 +702,30 @@ std::string analyzeSvgToJson(const std::string& xml) {
         const SvgNode& node = nodes[idx];
         if (idx > 0) json << ",";
         json << "{"
+             << "\"index\":" << node.index << ","
+             << "\"parentIndex\":" << node.parentIndex << ","
              << "\"tag\":\"" << escapeJson(node.tag) << "\","
              << "\"id\":\"" << escapeJson(node.id) << "\","
              << "\"startLine\":" << node.startLine << ","
              << "\"endLine\":" << node.endLine << ","
              << "\"depth\":" << node.depth << ","
              << "\"hidden\":" << (node.hidden ? "true" : "false") << ","
-             << "\"selfClosing\":" << (node.selfClosing ? "true" : "false")
-             << "}";
+             << "\"selfClosing\":" << (node.selfClosing ? "true" : "false") << ","
+             << "\"multilineTag\":" << (node.multilineTag ? "true" : "false") << ","
+             << "\"startOffset\":" << node.startOffset << ","
+             << "\"endOffset\":" << node.endOffset << ","
+             << "\"openTagEndOffset\":" << node.openTagEndOffset << ","
+             << "\"closeTagStartOffset\":" << node.closeTagStartOffset << ","
+             << "\"textContent\":\"" << escapeJson(node.textContent) << "\","
+             << "\"attrs\":[";
+        for (size_t a = 0; a < node.attrs.size(); ++a) {
+            if (a > 0) json << ",";
+            json << "{"
+                 << "\"name\":\"" << escapeJson(node.attrs[a].name) << "\","
+                 << "\"value\":\"" << escapeJson(node.attrs[a].value) << "\""
+                 << "}";
+        }
+        json << "]}";
     }
     json << "],";
     json << "\"folds\":[";

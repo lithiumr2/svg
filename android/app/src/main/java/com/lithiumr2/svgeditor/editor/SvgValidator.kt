@@ -105,7 +105,14 @@ object SvgValidator {
     }
 
     private fun analyzeKotlinFallback(xml: String): SvgValidationResult {
-        data class OpenFrame(val name: String, val line: Int, val col: Int, val nodeIdx: Int)
+        data class OpenFrame(
+            val name: String,
+            val line: Int,
+            val col: Int,
+            val nodeIdx: Int,
+            val openTagEndOffset: Int,
+            var hasChildElement: Boolean = false
+        )
         data class RegionFrame(val startLine: Int, val label: String)
 
         val layers = ArrayList<SvgLayerNode>()
@@ -196,6 +203,7 @@ object SvgValidator {
                 continue
             }
 
+            val tagStartOffset = i
             val tagStartLine = line
             val tagStartCol = col
             adv()
@@ -228,7 +236,19 @@ object SvgValidator {
                     fail(tagStartLine, tagStartCol, "Se esperaba </${stack.last().name}> antes de </$tagName>")
                 } else {
                     val open = stack.removeAt(stack.lastIndex)
-                    val closed = layers[open.nodeIdx].copy(endLine = line)
+                    val innerText = if (!open.hasChildElement && tagStartOffset >= open.openTagEndOffset) {
+                        Regex("""<!--[\s\S]*?-->""")
+                            .replace(xml.substring(open.openTagEndOffset, tagStartOffset), "")
+                            .trim()
+                    } else {
+                        ""
+                    }
+                    val closed = layers[open.nodeIdx].copy(
+                        endLine = line,
+                        closeTagStartOffset = tagStartOffset,
+                        endOffset = i,
+                        textContent = innerText
+                    )
                     layers[open.nodeIdx] = closed
                     if (line > open.line && closed.tag.lowercase() in STRUCTURAL_FOLD_TAGS) {
                         val label = "<${closed.tag}${if (closed.id.isEmpty()) "" else "#${closed.id}"}>"
@@ -243,6 +263,7 @@ object SvgValidator {
             var vbAttr = ""
             var wAttr = ""
             var hAttr = ""
+            val nodeAttrs = ArrayList<SvgAttribute>()
             var selfClosing = false
             var closedTag = false
 
@@ -269,7 +290,8 @@ object SvgValidator {
                 }
                 val aStart = i
                 while (i < n && !xml[i].isWhitespace() && xml[i] != '=' && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') adv()
-                val attrName = xml.substring(aStart, i).lowercase()
+                val rawAttrName = xml.substring(aStart, i)
+                val attrName = rawAttrName.lowercase()
                 while (i < n && xml[i].isWhitespace()) adv()
                 var attrVal = ""
                 if (i < n && xml[i] == '=') {
@@ -289,15 +311,18 @@ object SvgValidator {
                         attrVal = xml.substring(vStart, i)
                         adv()
                     }
-                } else if (attrName.isEmpty()) {
+                } else if (rawAttrName.isEmpty()) {
                     adv()
                 }
-                when (attrName) {
-                    "id" -> idAttr = attrVal
-                    "display" -> displayAttr = attrVal.trim().lowercase()
-                    "viewbox" -> vbAttr = attrVal
-                    "width" -> wAttr = attrVal
-                    "height" -> hAttr = attrVal
+                if (rawAttrName.isNotEmpty()) {
+                    nodeAttrs.add(SvgAttribute(rawAttrName, attrVal))
+                    when (attrName) {
+                        "id" -> idAttr = attrVal
+                        "display" -> displayAttr = attrVal.trim().lowercase()
+                        "viewbox" -> vbAttr = attrVal
+                        "width" -> wAttr = attrVal
+                        "height" -> hAttr = attrVal
+                    }
                 }
             }
 
@@ -317,7 +342,15 @@ object SvgValidator {
                 }
             }
 
+            val parentIdx = if (stack.isNotEmpty()) {
+                stack[stack.lastIndex].hasChildElement = true
+                stack[stack.lastIndex].nodeIdx
+            } else {
+                -1
+            }
+
             val nodeIdx = layers.size
+            val openEndOffset = i
             layers.add(
                 SvgLayerNode(
                     tag = tagName,
@@ -326,11 +359,20 @@ object SvgValidator {
                     endLine = line,
                     depth = stack.size,
                     hidden = displayAttr == "none",
-                    selfClosing = selfClosing
+                    selfClosing = selfClosing,
+                    index = nodeIdx,
+                    parentIndex = parentIdx,
+                    startOffset = tagStartOffset,
+                    endOffset = openEndOffset,
+                    openTagEndOffset = openEndOffset,
+                    closeTagStartOffset = -1,
+                    multilineTag = line > tagStartLine,
+                    textContent = "",
+                    attributes = nodeAttrs
                 )
             )
             if (!selfClosing) {
-                stack.add(OpenFrame(tagName, tagStartLine, tagStartCol, nodeIdx))
+                stack.add(OpenFrame(tagName, tagStartLine, tagStartCol, nodeIdx, openEndOffset))
             }
         }
 

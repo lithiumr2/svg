@@ -3,6 +3,12 @@ package com.lithiumr2.svgeditor.editor
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Atributo de un nodo SVG extraído por el analizador nativo/Kotlin.
+data class SvgAttribute(
+    val name: String,
+    val value: String
+)
+
 data class SvgLayerNode(
     val tag: String,
     val id: String,
@@ -10,7 +16,16 @@ data class SvgLayerNode(
     val endLine: Int,
     val depth: Int,
     val hidden: Boolean,
-    val selfClosing: Boolean
+    val selfClosing: Boolean,
+    val index: Int = 0,
+    val parentIndex: Int = -1,
+    val startOffset: Int = 0,
+    val endOffset: Int = 0,
+    val openTagEndOffset: Int = 0,
+    val closeTagStartOffset: Int = -1,
+    val multilineTag: Boolean = false,
+    val textContent: String = "",
+    val attributes: List<SvgAttribute> = emptyList()
 )
 
 data class FoldRegion(
@@ -68,6 +83,22 @@ object SvgNativeBridge {
         val layers = ArrayList<SvgLayerNode>(layersArr.length())
         for (i in 0 until layersArr.length()) {
             val item = layersArr.getJSONObject(i)
+            val attrsArr = item.optJSONArray("attrs")
+            val attrsList = if (attrsArr != null) {
+                ArrayList<SvgAttribute>(attrsArr.length()).apply {
+                    for (a in 0 until attrsArr.length()) {
+                        val attrObj = attrsArr.getJSONObject(a)
+                        add(
+                            SvgAttribute(
+                                name = attrObj.optString("name", ""),
+                                value = attrObj.optString("value", "")
+                            )
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
             layers.add(
                 SvgLayerNode(
                     tag = item.getString("tag"),
@@ -76,7 +107,16 @@ object SvgNativeBridge {
                     endLine = item.getInt("endLine"),
                     depth = item.getInt("depth"),
                     hidden = item.getBoolean("hidden"),
-                    selfClosing = item.getBoolean("selfClosing")
+                    selfClosing = item.getBoolean("selfClosing"),
+                    index = item.optInt("index", i),
+                    parentIndex = item.optInt("parentIndex", -1),
+                    startOffset = item.optInt("startOffset", 0),
+                    endOffset = item.optInt("endOffset", 0),
+                    openTagEndOffset = item.optInt("openTagEndOffset", 0),
+                    closeTagStartOffset = item.optInt("closeTagStartOffset", -1),
+                    multilineTag = item.optBoolean("multilineTag", false),
+                    textContent = item.optString("textContent", ""),
+                    attributes = attrsList
                 )
             )
         }

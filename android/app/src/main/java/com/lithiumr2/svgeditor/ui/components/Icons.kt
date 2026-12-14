@@ -380,6 +380,51 @@ object EditorIcons {
         }
     }
 
+    val ArrowUp: ImageVector by lazy {
+        vector("ArrowUp") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 19f); lineTo(12f, 5f)
+                moveTo(6f, 11f); lineTo(12f, 5f); lineTo(18f, 11f)
+            }
+        }
+    }
+
+    val ArrowDown: ImageVector by lazy {
+        vector("ArrowDown") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 5f); lineTo(12f, 19f)
+                moveTo(6f, 13f); lineTo(12f, 19f); lineTo(18f, 13f)
+            }
+        }
+    }
+
+    val Trash: ImageVector by lazy {
+        vector("Trash") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 7f); lineTo(20f, 7f)
+                moveTo(9f, 7f); lineTo(9f, 4f); lineTo(15f, 4f); lineTo(15f, 7f)
+                moveTo(6.5f, 7f); lineTo(7.5f, 20f); lineTo(16.5f, 20f); lineTo(17.5f, 7f)
+                moveTo(10f, 11f); lineTo(10f, 16.5f)
+                moveTo(14f, 11f); lineTo(14f, 16.5f)
+            }
+        }
+    }
+
     private inline fun vector(
         name: String,
         block: ImageVector.Builder.() -> Unit

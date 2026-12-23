@@ -134,7 +134,7 @@ object SvgHtmlTemplate {
       wrap.style.height = Math.round(h) + 'px';
     }
 
-    // Dibuja la cuadrícula según el paso en unidades viewBox (1, 4, 8 o 16),
+    // Dibuja la cuadrícula según cualquier paso positivo en unidades viewBox,
     // los ejes de origen (0,0) y las guías centrales / simetría del viewBox.
     function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes, showSymmetry) {
       var grid = document.getElementById('grid-overlay');
@@ -149,9 +149,9 @@ object SvgHtmlTemplate {
       var maxY = minY + vh;
 
       if (showGrid) {
-        var step = Math.max(1, Number(gridStep) || 8);
+        var step = Math.max(0.25, Number(gridStep) || 8);
         var maxSpan = Math.max(vw, vh);
-        // Evita saturar el lienzo si el viewBox es muy grande y el usuario eligió paso 1
+        // Evita saturar el lienzo si el viewBox es muy grande para el paso elegido
         while (maxSpan / step > 96) {
           step *= 2;
         }

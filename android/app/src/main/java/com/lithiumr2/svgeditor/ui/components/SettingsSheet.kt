@@ -28,8 +28,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import com.lithiumr2.svgeditor.editor.CanvasBackground
 import com.lithiumr2.svgeditor.editor.EditorPreferences
+import com.lithiumr2.svgeditor.editor.PrivateSessionStore
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
 
 // Hoja modal de Configuración en escala de grises: aplica cambios en tiempo real
@@ -180,11 +192,13 @@ fun SettingsSheet(
                     }
                 )
 
-                SettingSegmentedRow(
-                    label = "Paso de Grid (unidades viewBox)",
-                    options = listOf(1 to "1", 4 to "4", 8 to "8", 16 to "16"),
-                    selected = preferences.gridStep,
-                    onSelect = { step -> onUpdatePreferences(preferences.copy(gridStep = step)) }
+                SettingGridStepRow(
+                    value = preferences.gridStep,
+                    onChange = { nextStep ->
+                        onUpdatePreferences(
+                            preferences.copy(gridStep = PrivateSessionStore.clampGridStep(nextStep))
+                        )
+                    }
                 )
 
                 SettingToggleRow(
@@ -418,6 +432,143 @@ private fun <T> SettingSegmentedRow(
                         color = if (active) GrayPalette.BgRoot else GrayPalette.TextSecondary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.5.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingGridStepRow(
+    value: Double,
+    onChange: (Double) -> Unit
+) {
+    val formatted = PrivateSessionStore.formatGridStep(value)
+    var draft by remember { mutableStateOf(formatted) }
+
+    // Sincroniza el campo solo si el valor externo cambió a un número distinto al borrador actual.
+    LaunchedEffect(formatted) {
+        val parsedDraft = draft.replace(',', '.').toDoubleOrNull()
+        if (parsedDraft == null || kotlin.math.abs(parsedDraft - value) > 1e-6) {
+            draft = formatted
+        }
+    }
+
+    val delta = if (value < 2.0) 0.5 else 1.0
+    val presets = listOf(1.0, 4.0, 5.0, 8.0, 10.0, 16.0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+            .border(1.dp, GrayPalette.BorderSubtle, RoundedCornerShape(3.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Paso de Grid (viewBox)",
+                    color = GrayPalette.TextPrimary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Cualquier número (0.25 – 500)",
+                    color = GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.5.sp
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                StepperButton(
+                    label = "-",
+                    enabled = value > PrivateSessionStore.MIN_GRID_STEP,
+                    onClick = {
+                        val next = PrivateSessionStore.clampGridStep(value - delta)
+                        draft = PrivateSessionStore.formatGridStep(next)
+                        onChange(next)
+                    }
+                )
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { raw ->
+                        val cleaned = raw.replace(',', '.').filter { it.isDigit() || it == '.' }.take(7)
+                        if (cleaned.count { it == '.' } <= 1) {
+                            draft = cleaned
+                            val parsed = cleaned.toDoubleOrNull()
+                            if (parsed != null && parsed >= PrivateSessionStore.MIN_GRID_STEP && parsed <= PrivateSessionStore.MAX_GRID_STEP) {
+                                onChange(parsed)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    textStyle = TextStyle(
+                        color = GrayPalette.TextBright,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center
+                    ),
+                    cursorBrush = SolidColor(GrayPalette.TextBright),
+                    modifier = Modifier
+                        .width(64.dp)
+                        .height(28.dp)
+                        .background(GrayPalette.BgSurface, RoundedCornerShape(3.dp))
+                        .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                )
+                StepperButton(
+                    label = "+",
+                    enabled = value < PrivateSessionStore.MAX_GRID_STEP,
+                    onClick = {
+                        val next = PrivateSessionStore.clampGridStep(value + delta)
+                        draft = PrivateSessionStore.formatGridStep(next)
+                        onChange(next)
+                    }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            presets.forEach { preset ->
+                val active = kotlin.math.abs(value - preset) < 1e-6
+                val label = PrivateSessionStore.formatGridStep(preset)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (active) GrayPalette.TextPrimary else GrayPalette.BgElevated,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) GrayPalette.TextPrimary else GrayPalette.Border,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .clickable {
+                            draft = label
+                            onChange(preset)
+                        }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
                         fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1
                     )

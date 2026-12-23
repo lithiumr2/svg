@@ -158,7 +158,8 @@ fun SvgEditorScreen(
     onSelectPalette: (String?) -> Unit = {},
     onImportPalette: () -> Unit = {},
     onRemoveImportedPalette: (String) -> Unit = {},
-    onSavePaletteFile: (String, List<String>) -> Unit = { _, _ -> }
+    onSavePaletteFile: (String, List<String>) -> Unit = { _, _ -> },
+    onUpdatePaletteColors: (String, List<String>) -> Unit = { _, _ -> }
 ) {
     if (isInitializing) {
         Box(
@@ -1055,6 +1056,7 @@ fun SvgEditorScreen(
             onImportPalette = onImportPalette,
             onRemoveImportedPalette = onRemoveImportedPalette,
             onSavePaletteFile = onSavePaletteFile,
+            onUpdatePaletteColors = onUpdatePaletteColors,
             onCopyHex = { hex -> onCopyText(hex, "Color $hex copiado") },
             onApply = { chosenHex ->
                 when (activeColorTarget) {

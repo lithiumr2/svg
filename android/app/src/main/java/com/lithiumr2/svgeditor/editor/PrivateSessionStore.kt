@@ -20,7 +20,7 @@ data class FolderSessionCache(
 data class EditorPreferences(
     val canvasBgId: String = CanvasBackground.DARK.id,
     val showGrid: Boolean = false,
-    val gridStep: Int = 8,
+    val gridStep: Double = 8.0,
     val showCenterAxes: Boolean = true,
     val showSymmetryGuides: Boolean = false,
     val previewFraction: Float = 0.40f,
@@ -88,8 +88,8 @@ class PrivateSessionStore(context: Context) {
 
         val prefsObj = root.optJSONObject("preferences")
         val preferences = if (prefsObj != null) {
-            val rawGridStep = prefsObj.optInt("gridStep", 8)
-            val safeGridStep = if (rawGridStep in ALLOWED_GRID_STEPS) rawGridStep else 8
+            val rawGridStep = prefsObj.optDouble("gridStep", 8.0)
+            val safeGridStep = clampGridStep(rawGridStep)
             val rawTabWidth = prefsObj.optInt("tabWidth", 2)
             val safeTabWidth = if (rawTabWidth == 4) 4 else 2
             val rawAutosaveMs = prefsObj.optLong("autosaveIntervalMs", 500L)
@@ -176,7 +176,7 @@ class PrivateSessionStore(context: Context) {
                     val norm = SvgColorUtils.normalizeToRgbaHex(rawHex) ?: continue
                     colors.add(SvgColorUtils.toCompactDisplayHex(norm))
                 }
-                if (pId.isNotEmpty() && pName.isNotEmpty() && colors.isNotEmpty()) {
+                if (pId.isNotEmpty() && pName.isNotEmpty()) {
                     importedPalettes.add(
                         ColorPalette(
                             id = pId,
@@ -276,8 +276,25 @@ class PrivateSessionStore(context: Context) {
         private const val STATE_FILE_NAME = "svg_editor_private_state.json"
         private const val LEGACY_PREFS_NAME = "svg_ide_workspace"
         private const val LEGACY_KEY_TREE_URI = "persisted_tree_uri"
-        private val ALLOWED_GRID_STEPS = setOf(1, 4, 8, 16)
+        const val MIN_GRID_STEP = 0.25
+        const val MAX_GRID_STEP = 500.0
         private val ALLOWED_AUTOSAVE_MS = setOf(500L, 1000L, 2000L)
         private val ALLOWED_DEBOUNCE_MS = setOf(50L, 100L, 250L)
+
+        fun clampGridStep(value: Double): Double {
+            if (!value.isFinite() || value <= 0.0) return 8.0
+            val rounded = kotlin.math.round(value * 100.0) / 100.0
+            return rounded.coerceIn(MIN_GRID_STEP, MAX_GRID_STEP)
+        }
+
+        fun formatGridStep(value: Double): String {
+            val safe = clampGridStep(value)
+            val asLong = safe.toLong()
+            return if (kotlin.math.abs(safe - asLong.toDouble()) < 1e-6) {
+                asLong.toString()
+            } else {
+                safe.toBigDecimal().stripTrailingZeros().toPlainString()
+            }
+        }
     }
 }

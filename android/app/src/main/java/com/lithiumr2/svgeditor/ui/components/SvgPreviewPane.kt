@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lithiumr2.svgeditor.editor.CanvasBackground
+import com.lithiumr2.svgeditor.editor.PrivateSessionStore
 import com.lithiumr2.svgeditor.editor.SvgHtmlTemplate
 import com.lithiumr2.svgeditor.editor.ViewBoxBounds
 import com.lithiumr2.svgeditor.ui.theme.GrayPalette
@@ -44,7 +45,7 @@ fun SvgPreviewPane(
     viewBox: ViewBoxBounds,
     canvasBg: CanvasBackground,
     showGrid: Boolean,
-    gridStep: Int,
+    gridStep: Double,
     showCenterAxes: Boolean,
     showSymmetryGuides: Boolean,
     onCycleBackground: () -> Unit,
@@ -148,7 +149,7 @@ fun SvgPreviewPane(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = if (showGrid) "Grid $gridStep" else "Grid",
+                    text = if (showGrid) "Grid ${PrivateSessionStore.formatGridStep(gridStep)}" else "Grid",
                     color = if (showGrid) GrayPalette.TextBright else GrayPalette.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp

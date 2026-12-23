@@ -113,7 +113,9 @@ object SvgPaletteParser {
         // 1. GIMP Palette (.gpl)
         if (ext == "gpl" || trimmed.startsWith("GIMP Palette", ignoreCase = true)) {
             val (name, colors) = parseGimpPalette(text)
-            if (colors.isNotEmpty()) return name to colors
+            if (colors.isNotEmpty() || trimmed.startsWith("GIMP Palette", ignoreCase = true)) {
+                return name to colors
+            }
         }
 
         // 2. JASC-PAL (.pal)
@@ -153,7 +155,15 @@ object SvgPaletteParser {
         // 7. Genérico multi-formato para .pallete, .palette, .hex, .pal y otros archivos de texto
         val allowBare = ext in setOf("hex", "pallete", "palette", "pal", "txt")
         val generic = parseGenericPalette(text, allowBareHex = allowBare)
-        if (generic.isEmpty()) return null
+        if (generic.isEmpty()) {
+            // Mantiene visibles archivos .pallete/.palette/.gpl creados o vaciados manualmente
+            val isNamedEmpty = (ext == "pallete" || ext == "palette") &&
+                text.lineSequence().any { it.trim().startsWith(";") }
+            if (isNamedEmpty) {
+                return extractCommentTitle(text) to emptyList()
+            }
+            return null
+        }
         return extractCommentTitle(text) to generic
     }
 
@@ -164,6 +174,43 @@ object SvgPaletteParser {
             clean.forEach { hex ->
                 append(hex).append('\n')
             }
+        }
+    }
+
+    fun isEditableTextFormat(formatLabel: String): Boolean {
+        return formatLabel.uppercase() in setOf(
+            "PALLETE", "PALETTE", "GPL", "HEX", "TXT", "JSON", "CSS"
+        )
+    }
+
+    // Serializa una paleta editada al formato de texto correspondiente para guardarla en disco.
+    fun formatForPaletteFile(
+        colors: List<String>,
+        paletteName: String,
+        formatLabel: String
+    ): String {
+        val clean = deduplicateCompactHexes(colors)
+        return when (formatLabel.uppercase()) {
+            "GPL" -> formatAsGplText(clean, paletteName)
+            "HEX", "TXT" -> buildString {
+                clean.forEach { append(it).append('\n') }
+            }
+            "JSON" -> {
+                val arr = JSONArray()
+                clean.forEach { arr.put(it) }
+                JSONObject().apply {
+                    put("name", paletteName)
+                    put("colors", arr)
+                }.toString(2) + "\n"
+            }
+            "CSS" -> buildString {
+                append(":root {\n")
+                clean.forEachIndexed { idx, hex ->
+                    append("  --color-").append(idx + 1).append(": ").append(hex).append(";\n")
+                }
+                append("}\n")
+            }
+            else -> formatAsPalleteText(clean, paletteName)
         }
     }
 

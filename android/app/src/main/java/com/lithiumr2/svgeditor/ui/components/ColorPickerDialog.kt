@@ -63,6 +63,7 @@ fun ColorPickerDialog(
     onImportPalette: () -> Unit = {},
     onRemoveImportedPalette: (String) -> Unit = {},
     onSavePaletteFile: ((String, List<String>) -> Unit)? = null,
+    onUpdatePaletteColors: ((String, List<String>) -> Unit)? = null,
     onCopyHex: ((String) -> Unit)? = null,
     onApply: (String) -> Unit,
     onDismiss: () -> Unit
@@ -97,6 +98,21 @@ fun ColorPickerDialog(
         if (selectedPaletteId == null) null else palettes.firstOrNull { it.id == selectedPaletteId }
     }
     val displayedColors = activePalette?.colors ?: projectPalette
+
+    var isEditingPalette by remember(selectedPaletteId) { mutableStateOf(false) }
+    var showNewPaletteInput by remember { mutableStateOf(false) }
+    var newPaletteName by remember { mutableStateOf("") }
+
+    val activeOutputNorm = remember(currentOutputHex) {
+        SvgColorUtils.normalizeToRgbaHex(currentOutputHex)
+    }
+    val colorAlreadyInActivePalette = remember(activePalette, activeOutputNorm) {
+        if (activePalette == null || activeOutputNorm == null) {
+            false
+        } else {
+            activePalette.colors.any { SvgColorUtils.normalizeToRgbaHex(it) == activeOutputNorm }
+        }
+    }
 
     fun updateFromHsva(next: SvgColorUtils.HsvaColor, nextIncludeAlpha: Boolean = includeAlpha) {
         hsva = next
@@ -407,7 +423,7 @@ fun ColorPickerDialog(
                         fontSize = 9.5.sp
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (activePalette == null && projectPalette.isNotEmpty() && onSavePaletteFile != null) {
@@ -418,13 +434,36 @@ fun ColorPickerDialog(
                                     .clickable {
                                         onSavePaletteFile("paleta_proyecto", projectPalette)
                                     }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
                             ) {
                                 Text(
                                     text = "Guardar .pallete",
                                     color = GrayPalette.TextSecondary,
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 9.5.sp
+                                    fontSize = 9.sp
+                                )
+                            }
+                        }
+                        if (onSavePaletteFile != null) {
+                            Box(
+                                modifier = Modifier
+                                    .background(
+                                        if (showNewPaletteInput) GrayPalette.TextPrimary else GrayPalette.BgRoot,
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (showNewPaletteInput) GrayPalette.TextPrimary else GrayPalette.Border,
+                                        RoundedCornerShape(3.dp)
+                                    )
+                                    .clickable { showNewPaletteInput = !showNewPaletteInput }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "+ Nueva",
+                                    color = if (showNewPaletteInput) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 9.sp
                                 )
                             }
                         }
@@ -433,13 +472,75 @@ fun ColorPickerDialog(
                                 .background(GrayPalette.BgElevated, RoundedCornerShape(3.dp))
                                 .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
                                 .clickable(onClick = onImportPalette)
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = "+ Importar",
                                 color = GrayPalette.TextPrimary,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 9.5.sp
+                                fontSize = 9.sp
+                            )
+                        }
+                    }
+                }
+
+                // Fila inline para crear una paleta .pallete nueva con el color actual
+                if (showNewPaletteInput && onSavePaletteFile != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        BasicTextField(
+                            value = newPaletteName,
+                            onValueChange = { raw ->
+                                newPaletteName = raw.filter { it != '/' && it != '\\' }.take(28)
+                            },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = GrayPalette.TextBright,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            ),
+                            cursorBrush = SolidColor(GrayPalette.TextBright),
+                            decorationBox = { inner ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+                                        .border(1.dp, GrayPalette.Border, RoundedCornerShape(3.dp))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    if (newPaletteName.isEmpty()) {
+                                        Text(
+                                            text = "nombre_paleta",
+                                            color = GrayPalette.TextMuted,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .background(GrayPalette.TextPrimary, RoundedCornerShape(3.dp))
+                                .clickable {
+                                    val stem = newPaletteName.trim().ifEmpty { "mi_paleta" }
+                                    onSavePaletteFile(stem, listOf(currentOutputHex))
+                                    newPaletteName = ""
+                                    showNewPaletteInput = false
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Crear",
+                                color = GrayPalette.BgRoot,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -518,10 +619,78 @@ fun ColorPickerDialog(
                     }
                 }
 
+                // Acciones rápidas de edición cuando hay una paleta seleccionada
+                if (activePalette != null && onUpdatePaletteColors != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val canAdd = !colorAlreadyInActivePalette
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(
+                                    if (canAdd) GrayPalette.BgElevated else GrayPalette.BgRoot,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (canAdd) GrayPalette.Border else GrayPalette.BorderSubtle,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .clickable(enabled = canAdd) {
+                                    onUpdatePaletteColors(
+                                        activePalette.id,
+                                        activePalette.colors + currentOutputHex
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (canAdd) "+ Añadir $currentOutputHex" else "$currentOutputHex ya está",
+                                color = if (canAdd) GrayPalette.TextPrimary else GrayPalette.TextMuted,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    if (isEditingPalette) GrayPalette.TextPrimary else GrayPalette.BgRoot,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isEditingPalette) GrayPalette.TextPrimary else GrayPalette.Border,
+                                    RoundedCornerShape(3.dp)
+                                )
+                                .clickable { isEditingPalette = !isEditingPalette }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isEditingPalette) "Listo" else "Editar",
+                                color = if (isEditingPalette) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = if (isEditingPalette) FontWeight.Medium else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
                 // Cuadrícula compacta de muestras reales de la paleta elegida
                 if (displayedColors.isEmpty()) {
                     Text(
-                        text = "Sin colores detectados aún. Importa un .pallete, .gpl, .pal, .hex, .tres, .aco o .ase.",
+                        text = if (activePalette != null) {
+                            "Paleta vacía. Pulsa «+ Añadir $currentOutputHex» para agregar colores."
+                        } else {
+                            "Sin colores detectados aún. Importa un .pallete, .gpl, .pal, .hex, .tres, .aco o .ase."
+                        },
                         color = GrayPalette.TextMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 10.sp
@@ -532,44 +701,69 @@ fun ColorPickerDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 112.dp)
+                            .heightIn(max = 124.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        rows.forEach { rowColors ->
+                        rows.forEachIndexed { rowIdx, rowColors ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                rowColors.forEach { hexItem ->
-                                    val swatchColor = SvgColorUtils.parseComposeColor(hexItem) ?: return@forEach
+                                rowColors.forEachIndexed { colIdx, hexItem ->
+                                    val absoluteIdx = rowIdx * 7 + colIdx
+                                    val swatchColor = SvgColorUtils.parseComposeColor(hexItem) ?: return@forEachIndexed
                                     val itemNorm = SvgColorUtils.normalizeToRgbaHex(hexItem)
                                     val isCurrent = activeNorm != null && itemNorm == activeNorm
                                     val itemHasAlpha = hexItem.removePrefix("#").length == 8 &&
                                         !hexItem.uppercase().endsWith("FF")
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .border(
-                                                width = if (isCurrent) 2.dp else 1.dp,
-                                                color = if (isCurrent) GrayPalette.TextBright else GrayPalette.Border,
-                                                shape = RoundedCornerShape(3.dp)
+                                    Box(modifier = Modifier.size(32.dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .border(
+                                                    width = if (isCurrent) 2.dp else 1.dp,
+                                                    color = if (isCurrent) GrayPalette.TextBright else GrayPalette.Border,
+                                                    shape = RoundedCornerShape(3.dp)
+                                                )
+                                                .clickable {
+                                                    val nextAlphaMode = includeAlpha || itemHasAlpha
+                                                    val nextHsva = SvgColorUtils.hexToHsva(hexItem)
+                                                    updateFromHsva(
+                                                        if (nextAlphaMode) nextHsva else nextHsva.copy(alpha = 1f),
+                                                        nextAlphaMode
+                                                    )
+                                                }
+                                                .padding(2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CheckerSwatch(
+                                                color = swatchColor,
+                                                modifier = Modifier.fillMaxSize()
                                             )
-                                            .clickable {
-                                                val nextAlphaMode = includeAlpha || itemHasAlpha
-                                                val nextHsva = SvgColorUtils.hexToHsva(hexItem)
-                                                updateFromHsva(
-                                                    if (nextAlphaMode) nextHsva else nextHsva.copy(alpha = 1f),
-                                                    nextAlphaMode
+                                        }
+                                        if (isEditingPalette && activePalette != null && onUpdatePaletteColors != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(14.dp)
+                                                    .background(GrayPalette.BgRoot, RoundedCornerShape(2.dp))
+                                                    .border(1.dp, GrayPalette.TextPrimary, RoundedCornerShape(2.dp))
+                                                    .clickable {
+                                                        val nextList = activePalette.colors.filterIndexed { i, _ -> i != absoluteIdx }
+                                                        onUpdatePaletteColors(activePalette.id, nextList)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "×",
+                                                    color = GrayPalette.TextBright,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 10.sp
                                                 )
                                             }
-                                            .padding(2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        CheckerSwatch(
-                                            color = swatchColor,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        }
                                     }
                                 }
                             }

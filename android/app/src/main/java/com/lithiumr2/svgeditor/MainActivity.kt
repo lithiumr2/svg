@@ -903,6 +903,62 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    },
+                    onUpdatePaletteColors = { palId, rawColors ->
+                        val cleanColors = rawColors.mapNotNull { hex ->
+                            SvgColorUtils.normalizeToRgbaHex(hex)?.let {
+                                SvgColorUtils.toCompactDisplayHex(it)
+                            }
+                        }.distinctBy { it.lowercase() }
+
+                        if (palId.startsWith("ws:")) {
+                            val targetPal = workspacePalettes.firstOrNull { it.id == palId } ?: return@SvgEditorScreen
+                            val docUri = Uri.parse(palId.removePrefix("ws:"))
+                            val tree = folderUri
+                            ioScope.launch {
+                                if (SvgPaletteParser.isEditableTextFormat(targetPal.formatLabel)) {
+                                    val content = SvgPaletteParser.formatForPaletteFile(
+                                        cleanColors,
+                                        targetPal.name,
+                                        targetPal.formatLabel
+                                    )
+                                    val ok = workspace.writeText(docUri, content)
+                                    withContext(Dispatchers.Main) {
+                                        if (ok) {
+                                            workspacePalettes = workspacePalettes.map { p ->
+                                                if (p.id == palId) p.copy(colors = cleanColors) else p
+                                            }
+                                            statusNotice = "Paleta actualizada (${cleanColors.size})"
+                                        } else {
+                                            statusNotice = "No se pudo guardar la paleta"
+                                        }
+                                    }
+                                } else if (tree != null) {
+                                    // Formatos binarios/Godot (.aco, .ase, .tres) se guardan como copia .pallete editable
+                                    val content = SvgPaletteParser.formatAsPalleteText(cleanColors, targetPal.name)
+                                    val saved = workspace.createOrUpdatePaletteFile(tree, targetPal.name, content)
+                                    val refreshed = workspace.scanWorkspaceTree(tree)
+                                    val loadedPalettes = refreshed?.let { collectWorkspacePalettes(it.palettes) }
+                                    withContext(Dispatchers.Main) {
+                                        if (refreshed != null) applySnapshot(refreshed)
+                                        if (loadedPalettes != null) workspacePalettes = loadedPalettes
+                                        if (saved != null) {
+                                            val newId = "ws:${saved.documentUri}"
+                                            persistPrivateStateAsync(privateState.copy(selectedPaletteId = newId))
+                                            statusNotice = "Copia editable: ${saved.name}"
+                                        } else {
+                                            statusNotice = "No se pudo crear copia .pallete"
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val nextImported = privateState.importedPalettes.map { p ->
+                                if (p.id == palId) p.copy(colors = cleanColors) else p
+                            }
+                            persistPrivateStateAsync(privateState.copy(importedPalettes = nextImported))
+                            statusNotice = "Paleta actualizada (${cleanColors.size})"
+                        }
                     }
                 )
             }

@@ -79,7 +79,8 @@ fun SvgBlocksEditor(
     onToggleVisibility: (SvgLayerNode) -> Unit,
     onGoToErrorInCode: (Int, Int) -> Unit,
     onSwitchToCode: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onJumpToCode: (SvgLayerNode) -> Unit = { onGoToErrorInCode(it.startLine, 1) }
 ) {
     var collapsedNodeIndices by remember(tabId) { mutableStateOf<Set<Int>>(emptySet()) }
     var addChildTarget by remember(tabId) { mutableStateOf<SvgLayerNode?>(null) }
@@ -223,6 +224,56 @@ fun SvgBlocksEditor(
             }
         } else {
             val mutationsEnabled = validationError == null
+            val collapsibleIndices = remember(nodes, childCounts) {
+                nodes
+                    .filter { SvgBlockTools.isContainerTag(it.tag) || (childCounts[it.index] ?: 0) > 0 }
+                    .map { it.index }
+                    .toSet()
+            }
+            val allCollapsed = collapsibleIndices.isNotEmpty() &&
+                collapsibleIndices.all { it in collapsedNodeIndices }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(GrayPalette.BgSurface)
+                    .border(1.dp, GrayPalette.BorderSubtle)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${nodes.size} ${if (nodes.size == 1) "nodo" else "nodos"}",
+                    color = GrayPalette.TextMuted,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+                if (collapsibleIndices.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+                                .border(1.dp, GrayPalette.BorderSubtle, RoundedCornerShape(3.dp))
+                                .clickable {
+                                    collapsedNodeIndices = if (allCollapsed) {
+                                        emptySet()
+                                    } else {
+                                        collapsibleIndices
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = if (allCollapsed) "Expandir todo" else "Colapsar todo",
+                                color = GrayPalette.TextSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
@@ -257,6 +308,7 @@ fun SvgBlocksEditor(
                         },
                         onRequestAddChild = { addChildTarget = item.node },
                         onRequestAddAttr = { addAttrTarget = item.node },
+                        onJumpToCode = { onJumpToCode(item.node) },
                         onDuplicate = { onDuplicateBlock(item.node) },
                         onDelete = { onDeleteBlock(item.node) },
                         onMoveUp = { onMoveBlock(item.node, -1) },
@@ -305,6 +357,7 @@ private fun BlockNodeCard(
     onOpenColorPicker: (String, String) -> Unit,
     onRequestAddChild: () -> Unit,
     onRequestAddAttr: () -> Unit,
+    onJumpToCode: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
@@ -456,6 +509,13 @@ private fun BlockNodeCard(
                     }
                 }
 
+                BlockIconBtn(
+                    icon = EditorIcons.CodeBrackets,
+                    contentDescription = "Ver en Código",
+                    enabled = true,
+                    onClick = onJumpToCode
+                )
+
                 if (node.parentIndex >= 0) {
                     BlockIconBtn(
                         icon = EditorIcons.ArrowUp,
@@ -558,6 +618,12 @@ private fun BlockNodeCard(
                         )
                         extraAttrs.forEach { attr ->
                             val isHexLike = SvgColorUtils.parseComposeColor(attr.value) != null
+                            val attrNameLower = attr.name.lowercase()
+                            val isColorAttr = isHexLike ||
+                                attrNameLower == "fill" ||
+                                attrNameLower == "stroke" ||
+                                attrNameLower == "stop-color" ||
+                                attrNameLower.contains("color")
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -568,7 +634,7 @@ private fun BlockNodeCard(
                                     label = attr.name,
                                     value = attr.value,
                                     placeholder = "",
-                                    isColor = isHexLike || attr.name.contains("color", ignoreCase = true),
+                                    isColor = isColorAttr,
                                     enabled = mutationsEnabled,
                                     onValueChange = { next -> onSetAttribute(attr.name, next) },
                                     onOpenColorPicker = {

@@ -224,6 +224,10 @@ object SvgValidator {
             }
 
             if (isClosing) {
+                while (i < n && xml[i].isWhitespace()) adv()
+                if (i < n && xml[i] != '>') {
+                    fail(line, col, "Contenido inesperado en </$tagName>")
+                }
                 while (i < n && xml[i] != '>') adv()
                 if (i >= n) {
                     fail(tagStartLine, tagStartCol, "Cierre </$tagName> sin '>'")
@@ -263,7 +267,11 @@ object SvgValidator {
             var vbAttr = ""
             var wAttr = ""
             var hAttr = ""
+            var vbLine = tagStartLine
+            var vbCol = tagStartCol
+            var hasVbAttr = false
             val nodeAttrs = ArrayList<SvgAttribute>()
+            val seenAttrs = HashSet<String>()
             var selfClosing = false
             var closedTag = false
 
@@ -289,6 +297,8 @@ object SvgValidator {
                     break
                 }
                 val aStart = i
+                val attrLine = line
+                val attrCol = col
                 while (i < n && !xml[i].isWhitespace() && xml[i] != '=' && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') adv()
                 val rawAttrName = xml.substring(aStart, i)
                 val attrName = rawAttrName.lowercase()
@@ -303,23 +313,50 @@ object SvgValidator {
                         val qCol = col
                         adv()
                         val vStart = i
-                        while (i < n && xml[i] != q) adv()
+                        while (i < n && xml[i] != q) {
+                            if (xml[i] == '<') {
+                                fail(line, col, "Caracter '<' no permitido en '$rawAttrName'")
+                            }
+                            adv()
+                        }
                         if (i >= n) {
                             fail(qLine, qCol, "Comilla sin cerrar en $attrName")
                             break
                         }
                         attrVal = xml.substring(vStart, i)
                         adv()
+                    } else if (rawAttrName.isNotEmpty()) {
+                        val valLine = line
+                        val valCol = col
+                        val vStart = i
+                        while (i < n && !xml[i].isWhitespace() && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') adv()
+                        attrVal = xml.substring(vStart, i)
+                        fail(
+                            valLine,
+                            valCol,
+                            if (attrVal.isEmpty()) "Falta valor entre comillas en '$rawAttrName'"
+                            else "Valor de '$rawAttrName' sin comillas"
+                        )
                     }
-                } else if (rawAttrName.isEmpty()) {
+                } else if (rawAttrName.isNotEmpty()) {
+                    fail(attrLine, attrCol, "Atributo '$rawAttrName' sin '='")
+                } else {
                     adv()
                 }
                 if (rawAttrName.isNotEmpty()) {
+                    if (!seenAttrs.add(rawAttrName)) {
+                        fail(attrLine, attrCol, "Atributo duplicado '$rawAttrName'")
+                    }
                     nodeAttrs.add(SvgAttribute(rawAttrName, attrVal))
                     when (attrName) {
                         "id" -> idAttr = attrVal
                         "display" -> displayAttr = attrVal.trim().lowercase()
-                        "viewbox" -> vbAttr = attrVal
+                        "viewbox" -> {
+                            vbAttr = attrVal
+                            vbLine = attrLine
+                            vbCol = attrCol
+                            hasVbAttr = true
+                        }
                         "width" -> wAttr = attrVal
                         "height" -> hAttr = attrVal
                     }
@@ -339,6 +376,10 @@ object SvgValidator {
                     rootVb = vbAttr
                     rootW = wAttr
                     rootH = hAttr
+                    if (hasVbAttr) {
+                        val vbErr = validateViewBoxStrictKotlin(vbAttr)
+                        if (vbErr != null) fail(vbLine, vbCol, vbErr)
+                    }
                 }
             }
 
@@ -419,6 +460,25 @@ object SvgValidator {
             return ViewBoxBounds(0f, 0f, w, h)
         }
         return ViewBoxBounds()
+    }
+
+    private fun validateViewBoxStrictKotlin(vbAttr: String): String? {
+        val trimmed = vbAttr.trim()
+        if (trimmed.isEmpty()) return "Atributo viewBox vacio (espera 4 numeros)"
+        val tokens = trimmed.split(Regex("""[\s,]+""")).filter { it.isNotEmpty() }
+        val nums = ArrayList<Double>(tokens.size)
+        for (tok in tokens) {
+            val v = tok.toDoubleOrNull()
+            if (v == null || !v.isFinite()) {
+                return "Valor no numerico en viewBox: '$tok'"
+            }
+            nums.add(v)
+        }
+        if (nums.size != 4) return "viewBox requiere 4 numeros (minX minY ancho alto)"
+        if (nums[2] <= 0.0 || nums[3] <= 0.0) {
+            return "Ancho y alto de viewBox deben ser mayores que 0"
+        }
+        return null
     }
 
     private data class FormatToken(

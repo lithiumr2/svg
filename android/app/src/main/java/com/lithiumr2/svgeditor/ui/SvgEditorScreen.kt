@@ -212,6 +212,7 @@ fun SvgEditorScreen(
 
     var scrollRequestSeq by remember { mutableIntStateOf(0) }
     var scrollToLineRequest by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var codeFocusRequestSeq by remember { mutableIntStateOf(0) }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -228,6 +229,13 @@ fun SvgEditorScreen(
             delay(50L)
             runCatching { editorFocusRequester.requestFocus() }
             pendingNewTabFocus = false
+        }
+    }
+
+    LaunchedEffect(editorMode, codeFocusRequestSeq) {
+        if (codeFocusRequestSeq > 0 && editorMode == EditorViewMode.CODE) {
+            delay(50L)
+            runCatching { editorFocusRequester.requestFocus() }
         }
     }
 
@@ -509,7 +517,7 @@ fun SvgEditorScreen(
         )
         scrollRequestSeq++
         scrollToLineRequest = targetLine to scrollRequestSeq
-        editorFocusRequester.requestFocus()
+        codeFocusRequestSeq++
     }
 
     fun jumpToOffsetRange(range: TextRange) {
@@ -662,6 +670,9 @@ fun SvgEditorScreen(
                             canvasBg = canvasBg,
                             showGrid = showGrid,
                             gridStep = preferences.gridStep,
+                            gridOpacity = preferences.gridOpacity,
+                            gridStrokeWidth = preferences.gridStrokeWidth,
+                            showCoordsCursor = preferences.showCoordsCursor,
                             showCenterAxes = preferences.showCenterAxes,
                             showSymmetryGuides = preferences.showSymmetryGuides,
                             onCycleBackground = {
@@ -672,6 +683,13 @@ fun SvgEditorScreen(
                             onToggleGrid = {
                                 onUpdatePreferences(
                                     latestPreferences.copy(showGrid = !showGrid)
+                                )
+                            },
+                            onToggleCoordsCursor = {
+                                onUpdatePreferences(
+                                    latestPreferences.copy(
+                                        showCoordsCursor = !latestPreferences.showCoordsCursor
+                                    )
                                 )
                             },
                             onToggleSymmetryGuides = {
@@ -837,6 +855,7 @@ fun SvgEditorScreen(
                                     },
                                     scrollToLineRequest = scrollToLineRequest,
                                     focusRequester = editorFocusRequester,
+                                    errorLine = validationError?.line,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
@@ -909,6 +928,10 @@ fun SvgEditorScreen(
                                 onGoToErrorInCode = { lineNum, colNum ->
                                     editorMode = EditorViewMode.CODE
                                     jumpToLineAndCol(lineNum, colNum)
+                                },
+                                onJumpToCode = { node ->
+                                    editorMode = EditorViewMode.CODE
+                                    jumpToLineAndCol(node.startLine, 1)
                                 },
                                 onSwitchToCode = {
                                     editorMode = EditorViewMode.CODE
@@ -1075,7 +1098,7 @@ fun SvgEditorScreen(
                             latestOnUpdateTab(
                                 cur.applyEdit(TextFieldValue(text = updated, selection = TextRange(caret)))
                             )
-                            editorFocusRequester.requestFocus()
+                            codeFocusRequestSeq++
                         }
                     }
                     is ColorPickerTarget.BlockAttr -> {
@@ -1177,21 +1200,27 @@ fun SvgEditorScreen(
             },
             onSelectLayer = { node ->
                 showLayersSheet = false
+                editorMode = EditorViewMode.CODE
                 jumpToLineAndCol(node.startLine)
             },
             onToggleVisibility = { node ->
                 val cur = latestActiveTab ?: return@LayersSheet
-                val updated = SvgValidator.toggleLayerVisibility(cur.textFieldValue.text, node.startLine)
+                val updated = SvgBlockTools.setBlockAttribute(
+                    xml = cur.textFieldValue.text,
+                    node = node,
+                    attrName = "display",
+                    newValue = if (node.hidden) "" else "none"
+                )
                 val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
                 latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
             },
             onDuplicateLayer = { node ->
                 val cur = latestActiveTab ?: return@LayersSheet
-                val updated = SvgValidator.duplicateLayerBlock(
-                    cur.textFieldValue.text,
-                    node.startLine,
-                    node.endLine
-                )
+                val updated = if (node.parentIndex >= 0) {
+                    SvgBlockTools.duplicateBlock(cur.textFieldValue.text, node)
+                } else {
+                    cur.textFieldValue.text
+                }
                 val caret = cur.textFieldValue.selection.start.coerceAtMost(updated.length)
                 latestOnUpdateTab(cur.applyEdit(TextFieldValue(updated, TextRange(caret))))
             },

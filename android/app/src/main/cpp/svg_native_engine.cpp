@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -232,6 +233,36 @@ ViewBoxData parseViewBoxAttrs(
         out.height = h;
     }
     return out;
+}
+
+// Valida viewBox estricto en <svg>: exige exactamente 4 números finitos y ancho/alto positivos.
+std::string validateViewBoxStrict(const std::string& vbAttr) {
+    std::string trimmed = trimAscii(vbAttr);
+    if (trimmed.empty()) {
+        return "Atributo viewBox vacio (espera 4 numeros)";
+    }
+    std::string normalized = trimmed;
+    for (char& c : normalized) {
+        if (c == ',') c = ' ';
+    }
+    std::istringstream iss(normalized);
+    std::string token;
+    std::vector<double> vals;
+    while (iss >> token) {
+        char* endPtr = nullptr;
+        double v = std::strtod(token.c_str(), &endPtr);
+        if (endPtr == token.c_str() || *endPtr != '\0' || !std::isfinite(v)) {
+            return "Valor no numerico en viewBox: '" + token + "'";
+        }
+        vals.push_back(v);
+    }
+    if (vals.size() != 4) {
+        return "viewBox requiere 4 numeros (minX minY ancho alto)";
+    }
+    if (vals[2] <= 0.0 || vals[3] <= 0.0) {
+        return "Ancho y alto de viewBox deben ser mayores que 0";
+    }
+    return "";
 }
 
 inline int utf16StepForByte(unsigned char ch) {
@@ -497,6 +528,12 @@ std::string analyzeSvgToJson(const std::string& xml) {
         }
 
         if (isClosing) {
+            while (i < n && std::isspace(static_cast<unsigned char>(xml[i]))) {
+                advancePos(xml, i, line, col, utf16Pos);
+            }
+            if (i < n && xml[i] != '>') {
+                setError(line, col, "Contenido inesperado en </" + tagName + ">");
+            }
             while (i < n && xml[i] != '>') {
                 advancePos(xml, i, line, col, utf16Pos);
             }
@@ -543,7 +580,11 @@ std::string analyzeSvgToJson(const std::string& xml) {
         std::string vbAttr;
         std::string wAttr;
         std::string hAttr;
+        int vbLine = tagStartLine;
+        int vbCol = tagStartCol;
+        bool hasVbAttr = false;
         std::vector<SvgNodeAttr> nodeAttrs;
+        std::vector<std::string> seenAttrs;
         bool selfClosing = false;
         bool closedTag = false;
 
@@ -571,6 +612,8 @@ std::string analyzeSvgToJson(const std::string& xml) {
             }
 
             size_t attrStart = i;
+            int attrLine = line;
+            int attrCol = col;
             while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) &&
                    xml[i] != '=' && xml[i] != '>' && xml[i] != '/' && xml[i] != '<') {
                 advancePos(xml, i, line, col, utf16Pos);
@@ -595,6 +638,9 @@ std::string analyzeSvgToJson(const std::string& xml) {
                     advancePos(xml, i, line, col, utf16Pos);
                     size_t valStart = i;
                     while (i < n && xml[i] != quote) {
+                        if (xml[i] == '<') {
+                            setError(line, col, "Caracter '<' no permitido en '" + rawAttrName + "'");
+                        }
                         advancePos(xml, i, line, col, utf16Pos);
                     }
                     if (i >= n) {
@@ -603,16 +649,44 @@ std::string analyzeSvgToJson(const std::string& xml) {
                     }
                     attrValue = xml.substr(valStart, i - valStart);
                     advancePos(xml, i, line, col, utf16Pos); // Salta comilla de cierre
+                } else if (!rawAttrName.empty()) {
+                    int valLine = line;
+                    int valCol = col;
+                    size_t valStart = i;
+                    while (i < n && !std::isspace(static_cast<unsigned char>(xml[i])) &&
+                           xml[i] != '>' && xml[i] != '/' && xml[i] != '<') {
+                        advancePos(xml, i, line, col, utf16Pos);
+                    }
+                    attrValue = xml.substr(valStart, i - valStart);
+                    setError(
+                        valLine,
+                        valCol,
+                        attrValue.empty()
+                            ? "Falta valor entre comillas en '" + rawAttrName + "'"
+                            : "Valor de '" + rawAttrName + "' sin comillas"
+                    );
                 }
-            } else if (rawAttrName.empty()) {
+            } else if (!rawAttrName.empty()) {
+                setError(attrLine, attrCol, "Atributo '" + rawAttrName + "' sin '='");
+            } else {
                 advancePos(xml, i, line, col, utf16Pos);
             }
 
             if (!rawAttrName.empty()) {
+                if (std::find(seenAttrs.begin(), seenAttrs.end(), rawAttrName) != seenAttrs.end()) {
+                    setError(attrLine, attrCol, "Atributo duplicado '" + rawAttrName + "'");
+                } else {
+                    seenAttrs.push_back(rawAttrName);
+                }
                 nodeAttrs.push_back(SvgNodeAttr{rawAttrName, attrValue});
                 if (attrName == "id") idAttr = attrValue;
                 else if (attrName == "display") displayAttr = toLowerAscii(trimAscii(attrValue));
-                else if (attrName == "viewbox") vbAttr = attrValue;
+                else if (attrName == "viewbox") {
+                    vbAttr = attrValue;
+                    vbLine = attrLine;
+                    vbCol = attrCol;
+                    hasVbAttr = true;
+                }
                 else if (attrName == "width") wAttr = attrValue;
                 else if (attrName == "height") hAttr = attrValue;
             }
@@ -631,6 +705,12 @@ std::string analyzeSvgToJson(const std::string& xml) {
                 rootViewBoxAttr = vbAttr;
                 rootWidthAttr = wAttr;
                 rootHeightAttr = hAttr;
+                if (hasVbAttr) {
+                    std::string vbErr = validateViewBoxStrict(vbAttr);
+                    if (!vbErr.empty()) {
+                        setError(vbLine, vbCol, vbErr);
+                    }
+                }
             }
         }
 

@@ -46,10 +46,14 @@ fun SvgPreviewPane(
     canvasBg: CanvasBackground,
     showGrid: Boolean,
     gridStep: Double,
+    gridOpacity: Double,
+    gridStrokeWidth: Double,
+    showCoordsCursor: Boolean,
     showCenterAxes: Boolean,
     showSymmetryGuides: Boolean,
     onCycleBackground: () -> Unit,
     onToggleGrid: () -> Unit,
+    onToggleCoordsCursor: () -> Unit,
     onToggleSymmetryGuides: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -61,17 +65,39 @@ fun SvgPreviewPane(
     val latestBg by rememberUpdatedState(canvasBg)
     val latestGrid by rememberUpdatedState(showGrid)
     val latestGridStep by rememberUpdatedState(gridStep)
+    val latestGridOpacity by rememberUpdatedState(gridOpacity)
+    val latestGridStrokeWidth by rememberUpdatedState(gridStrokeWidth)
+    val latestShowCoords by rememberUpdatedState(showCoordsCursor)
     val latestCenterAxes by rememberUpdatedState(showCenterAxes)
     val latestSymmetry by rememberUpdatedState(showSymmetryGuides)
 
     fun pushToWebView(wv: WebView) {
         val b64 = Base64.encodeToString(latestSvg.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val vb = latestViewBox
-        val js = "window.updateSvg('$b64', ${vb.minX}, ${vb.minY}, ${vb.width}, ${vb.height}, '${latestBg.id}', $latestGrid, $latestGridStep, $latestCenterAxes, $latestSymmetry);"
+        val safeMinX = if (vb.minX.isFinite()) vb.minX else 0f
+        val safeMinY = if (vb.minY.isFinite()) vb.minY else 0f
+        val safeW = if (vb.width.isFinite() && vb.width > 0f) vb.width else 32f
+        val safeH = if (vb.height.isFinite() && vb.height > 0f) vb.height else 32f
+        val safeStep = PrivateSessionStore.clampGridStep(latestGridStep)
+        val safeOpacity = PrivateSessionStore.clampGridOpacity(latestGridOpacity)
+        val safeStroke = PrivateSessionStore.clampGridStrokeWidth(latestGridStrokeWidth)
+        val js = "window.updateSvg('$b64', $safeMinX, $safeMinY, $safeW, $safeH, '${latestBg.id}', $latestGrid, $safeStep, $latestCenterAxes, $latestSymmetry, $safeOpacity, $safeStroke, $latestShowCoords);"
         wv.evaluateJavascript(js, null)
     }
 
-    LaunchedEffect(validSvg, viewBox, canvasBg, showGrid, gridStep, showCenterAxes, showSymmetryGuides, isShellReady) {
+    LaunchedEffect(
+        validSvg,
+        viewBox,
+        canvasBg,
+        showGrid,
+        gridStep,
+        gridOpacity,
+        gridStrokeWidth,
+        showCoordsCursor,
+        showCenterAxes,
+        showSymmetryGuides,
+        isShellReady
+    ) {
         val wv = webViewRef
         if (wv != null && isShellReady) {
             pushToWebView(wv)
@@ -110,15 +136,32 @@ fun SvgPreviewPane(
                     )
                     webViewRef = this
                 }
-            },
-            update = { wv ->
-                if (isShellReady) {
-                    pushToWebView(wv)
-                }
             }
         )
 
-        // Controles discretos en la esquina superior derecha: Fondo y Grid
+        // Control discreto en esquina superior izquierda: cursor de coordenadas x,y
+        CornerControlChip(
+            active = showCoordsCursor,
+            onClick = onToggleCoordsCursor,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(8.dp)
+        ) {
+            Icon(
+                imageVector = EditorIcons.CoordsCursor,
+                contentDescription = "Cursor de coordenadas",
+                tint = if (showCoordsCursor) GrayPalette.TextBright else GrayPalette.TextSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "XY",
+                color = if (showCoordsCursor) GrayPalette.TextBright else GrayPalette.TextSecondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp
+            )
+        }
+
+        // Controles discretos en la esquina superior derecha: Fondo, Grid y Centro
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)

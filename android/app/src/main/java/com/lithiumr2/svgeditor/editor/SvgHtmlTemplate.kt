@@ -97,13 +97,58 @@ object SvgHtmlTemplate {
   #grid-overlay.visible {
     display: block;
   }
+  /* Cursor minimalista de coordenadas: líneas finas y lectura discreta en esquina inferior izquierda */
+  #cursor-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    display: none;
+    z-index: 4;
+  }
+  #cursor-overlay.visible {
+    display: block;
+  }
+  #coords-chip {
+    position: fixed;
+    left: 8px;
+    bottom: 8px;
+    pointer-events: none;
+    display: none;
+    font-family: monospace;
+    font-size: 10px;
+    line-height: 1;
+    letter-spacing: 0.2px;
+    padding: 4px 6px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(15, 15, 15, 0.72);
+    color: rgba(232, 232, 232, 0.92);
+    z-index: 10;
+    font-variant-numeric: tabular-nums;
+  }
+  body.bg-light #coords-chip {
+    border-color: rgba(0, 0, 0, 0.18);
+    background: rgba(242, 242, 242, 0.78);
+    color: rgba(20, 20, 20, 0.9);
+  }
+  #coords-chip.visible {
+    display: block;
+  }
 </style>
 </head>
 <body class="bg-dark">
   <div id="frame-wrap">
     <div id="svg-stage"></div>
     <svg id="grid-overlay" preserveAspectRatio="xMidYMid meet"></svg>
+    <svg id="cursor-overlay" preserveAspectRatio="xMidYMid meet">
+      <line id="cursor-v" stroke-width="0.6" vector-effect="non-scaling-stroke" />
+      <line id="cursor-h" stroke-width="0.6" vector-effect="non-scaling-stroke" />
+      <circle id="cursor-dot" r="0" stroke="none" />
+    </svg>
   </div>
+  <div id="coords-chip"></div>
   <script>
     function decodeUtf8Base64(b64) {
       var bin = atob(b64);
@@ -134,13 +179,18 @@ object SvgHtmlTemplate {
       wrap.style.height = Math.round(h) + 'px';
     }
 
-    // Dibuja la cuadrícula según cualquier paso positivo en unidades viewBox,
-    // los ejes de origen (0,0) y las guías centrales / simetría del viewBox.
-    function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes, showSymmetry) {
+    // Dibuja la cuadrícula con paso, opacidad y grosor configurables,
+    // además de los ejes de origen (0,0) y las guías centrales / simetría.
+    function renderGrid(minX, minY, vw, vh, isLight, showGrid, gridStep, showAxes, showSymmetry, gridOpacity, gridStrokeWidth) {
       var grid = document.getElementById('grid-overlay');
       grid.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
-      var strokeColor = isLight ? 'rgba(0,0,0,0.13)' : 'rgba(255,255,255,0.11)';
-      var majorColor = isLight ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.20)';
+      var op = Math.min(0.90, Math.max(0.05, Number(gridOpacity) || 0.14));
+      var majorOp = Math.min(0.95, op * 1.65);
+      var sw = Math.min(3.0, Math.max(0.25, Number(gridStrokeWidth) || 0.5));
+      var majorSw = Math.min(3.5, sw * 1.25);
+      var rgb = isLight ? '0,0,0' : '255,255,255';
+      var strokeColor = 'rgba(' + rgb + ',' + op.toFixed(3) + ')';
+      var majorColor = 'rgba(' + rgb + ',' + majorOp.toFixed(3) + ')';
       var axisColor = isLight ? 'rgba(0,0,0,0.34)' : 'rgba(255,255,255,0.32)';
       var symColor = isLight ? 'rgba(0,0,0,0.42)' : 'rgba(255,255,255,0.40)';
 
@@ -162,7 +212,8 @@ object SvgHtmlTemplate {
           if (showAxes && isZeroX) continue;
           var isMajorX = Math.abs(Math.round(x / (step * 4)) * (step * 4) - x) < 1e-6;
           var cx = isMajorX ? majorColor : strokeColor;
-          lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cx + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
+          var sx = isMajorX ? majorSw : sw;
+          lines.push('<line x1="' + x + '" y1="' + minY + '" x2="' + x + '" y2="' + maxY + '" stroke="' + cx + '" stroke-width="' + sx.toFixed(2) + '" vector-effect="non-scaling-stroke" />');
         }
         var startY = Math.ceil(minY / step) * step;
         for (var y = startY; y < maxY - 1e-6; y += step) {
@@ -171,16 +222,17 @@ object SvgHtmlTemplate {
           if (showAxes && isZeroY) continue;
           var isMajorY = Math.abs(Math.round(y / (step * 4)) * (step * 4) - y) < 1e-6;
           var cy = isMajorY ? majorColor : strokeColor;
-          lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cy + '" stroke-width="0.4" vector-effect="non-scaling-stroke" />');
+          var sy = isMajorY ? majorSw : sw;
+          lines.push('<line x1="' + minX + '" y1="' + y + '" x2="' + maxX + '" y2="' + y + '" stroke="' + cy + '" stroke-width="' + sy.toFixed(2) + '" vector-effect="non-scaling-stroke" />');
         }
       }
 
       if (showAxes) {
         if (minX <= 0 && maxX >= 0) {
-          lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
+          lines.push('<line x1="0" y1="' + minY + '" x2="0" y2="' + maxY + '" stroke="' + axisColor + '" stroke-width="0.65" vector-effect="non-scaling-stroke" />');
         }
         if (minY <= 0 && maxY >= 0) {
-          lines.push('<line x1="' + minX + '" y1="0" x2="' + maxX + '" y2="0" stroke="' + axisColor + '" stroke-width="0.6" vector-effect="non-scaling-stroke" />');
+          lines.push('<line x1="' + minX + '" y1="0" x2="' + maxX + '" y2="0" stroke="' + axisColor + '" stroke-width="0.65" vector-effect="non-scaling-stroke" />');
         }
       }
 
@@ -197,12 +249,92 @@ object SvgHtmlTemplate {
       grid.innerHTML = lines.join('');
     }
 
+    var __cursorEnabled = true;
+    var __vb = { minX: 0, minY: 0, vw: 32, vh: 32, isLight: false };
+
+    function fmtCoord(n) {
+      var r = Math.round(n * 10) / 10;
+      return Math.abs(r - Math.round(r)) < 1e-6 ? String(Math.round(r)) : r.toFixed(1);
+    }
+
+    function hideCoordsCursor() {
+      document.getElementById('cursor-overlay').classList.remove('visible');
+      document.getElementById('coords-chip').classList.remove('visible');
+    }
+
+    function updateCoordsCursor(clientX, clientY) {
+      if (!__cursorEnabled) {
+        hideCoordsCursor();
+        return;
+      }
+      var wrap = document.getElementById('frame-wrap');
+      var rect = wrap.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      var relX = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      var relY = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
+      var svgX = __vb.minX + relX * __vb.vw;
+      var svgY = __vb.minY + relY * __vb.vh;
+
+      var overlay = document.getElementById('cursor-overlay');
+      var cv = document.getElementById('cursor-v');
+      var ch = document.getElementById('cursor-h');
+      var dot = document.getElementById('cursor-dot');
+      var chip = document.getElementById('coords-chip');
+
+      var stroke = __vb.isLight ? 'rgba(0,0,0,0.40)' : 'rgba(255,255,255,0.42)';
+      overlay.setAttribute('viewBox', __vb.minX + ' ' + __vb.minY + ' ' + __vb.vw + ' ' + __vb.vh);
+      cv.setAttribute('x1', svgX);
+      cv.setAttribute('y1', __vb.minY);
+      cv.setAttribute('x2', svgX);
+      cv.setAttribute('y2', __vb.minY + __vb.vh);
+      cv.setAttribute('stroke', stroke);
+
+      ch.setAttribute('x1', __vb.minX);
+      ch.setAttribute('y1', svgY);
+      ch.setAttribute('x2', __vb.minX + __vb.vw);
+      ch.setAttribute('y2', svgY);
+      ch.setAttribute('stroke', stroke);
+
+      var dotR = Math.max(__vb.vw, __vb.vh) * 0.006;
+      dot.setAttribute('cx', svgX);
+      dot.setAttribute('cy', svgY);
+      dot.setAttribute('r', dotR);
+      dot.setAttribute('fill', __vb.isLight ? 'rgba(0,0,0,0.72)' : 'rgba(255,255,255,0.82)');
+
+      chip.textContent = 'x: ' + fmtCoord(svgX) + '  y: ' + fmtCoord(svgY);
+      overlay.classList.add('visible');
+      chip.classList.add('visible');
+    }
+
+    document.body.addEventListener('pointerdown', function(e) {
+      updateCoordsCursor(e.clientX, e.clientY);
+    });
+    document.body.addEventListener('pointermove', function(e) {
+      if (e.pointerType === 'mouse' || e.buttons > 0 || e.pressure > 0) {
+        updateCoordsCursor(e.clientX, e.clientY);
+      }
+    });
+    document.body.addEventListener('pointerup', hideCoordsCursor);
+    document.body.addEventListener('pointercancel', hideCoordsCursor);
+    document.body.addEventListener('pointerleave', hideCoordsCursor);
+
     window.__lastState = null;
 
-    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry) {
-      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry];
+    window.updateSvg = function(b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry, gridOpacity, gridStrokeWidth, showCoordsCursor) {
+      window.__lastState = [b64Svg, minX, minY, vw, vh, bgMode, showGrid, gridStep, showAxes, showSymmetry, gridOpacity, gridStrokeWidth, showCoordsCursor];
+      __cursorEnabled = showCoordsCursor !== false;
+      __vb = {
+        minX: Number(minX) || 0,
+        minY: Number(minY) || 0,
+        vw: Math.max(0.001, Number(vw) || 32),
+        vh: Math.max(0.001, Number(vh) || 32),
+        isLight: bgMode === 'light'
+      };
+      if (!__cursorEnabled) hideCoordsCursor();
+
       document.body.className = 'bg-' + bgMode;
-      sizeFrame(vw, vh);
+      sizeFrame(__vb.vw, __vb.vh);
 
       try {
         var svgText = decodeUtf8Base64(b64Svg);
@@ -215,7 +347,7 @@ object SvgHtmlTemplate {
         var parsedSvg = doc.documentElement;
         if (parsedSvg && parsedSvg.nodeName.toLowerCase() === 'svg') {
           if (!parsedSvg.getAttribute('viewBox')) {
-            parsedSvg.setAttribute('viewBox', minX + ' ' + minY + ' ' + vw + ' ' + vh);
+            parsedSvg.setAttribute('viewBox', __vb.minX + ' ' + __vb.minY + ' ' + __vb.vw + ' ' + __vb.vh);
           }
           parsedSvg.removeAttribute('width');
           parsedSvg.removeAttribute('height');
@@ -232,7 +364,7 @@ object SvgHtmlTemplate {
 
       var grid = document.getElementById('grid-overlay');
       if (showGrid || showAxes || showSymmetry) {
-        renderGrid(minX, minY, vw, vh, bgMode === 'light', !!showGrid, gridStep, !!showAxes, !!showSymmetry);
+        renderGrid(__vb.minX, __vb.minY, __vb.vw, __vb.vh, __vb.isLight, !!showGrid, gridStep, !!showAxes, !!showSymmetry, gridOpacity, gridStrokeWidth);
         grid.classList.add('visible');
       } else {
         grid.classList.remove('visible');

@@ -528,15 +528,17 @@ object SvgCodeTools {
     ): String {
         if (abs(dx) < 1e-5f && abs(dy) < 1e-5f) return source
 
-        val lineStarts = ArrayList<Int>()
-        lineStarts.add(0)
-        for (i in source.indices) {
-            if (source[i] == '\n') lineStarts.add(i + 1)
+        val openStart = if (node.startOffset in source.indices && source[node.startOffset] == '<') {
+            node.startOffset
+        } else {
+            val lineStarts = ArrayList<Int>()
+            lineStarts.add(0)
+            for (i in source.indices) {
+                if (source[i] == '\n') lineStarts.add(i + 1)
+            }
+            val lineIdx = (node.startLine - 1).coerceIn(0, lineStarts.lastIndex)
+            source.indexOf('<', lineStarts[lineIdx])
         }
-        val lineIdx = (node.startLine - 1).coerceIn(0, lineStarts.lastIndex)
-        val searchFrom = lineStarts[lineIdx]
-
-        val openStart = source.indexOf('<', searchFrom)
         if (openStart == -1) return source
 
         var i = openStart + 1

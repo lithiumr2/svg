@@ -82,7 +82,8 @@ fun SvgCodeEditor(
     onClickHexColor: (HexColorSpan) -> Unit,
     scrollToLineRequest: Pair<Int, Int>?,
     focusRequester: FocusRequester,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    errorLine: Int? = null
 ) {
     val verticalScroll = rememberScrollState()
     val horizontalScroll = rememberScrollState()
@@ -243,6 +244,7 @@ fun SvgCodeEditor(
             ) {
                 projection.visibleLines.forEachIndexed { idx, entry ->
                     val isActive = entry.lineNumber == activeLine
+                    val isError = errorLine != null && entry.lineNumber == errorLine
                     val rowHeightDp = wrappedRowMetrics.second?.getOrNull(idx)?.let { px ->
                         with(density) { px.toDp() }
                     } ?: lineHeightDp
@@ -250,7 +252,22 @@ fun SvgCodeEditor(
                     Row(
                         modifier = Modifier
                             .height(rowHeightDp)
-                            .background(if (isActive) GrayPalette.BgElevated else GrayPalette.BgRoot)
+                            .background(
+                                when {
+                                    isError -> GrayPalette.BgHover
+                                    isActive -> GrayPalette.BgElevated
+                                    else -> GrayPalette.BgRoot
+                                }
+                            )
+                            .drawBehind {
+                                if (isError) {
+                                    drawRect(
+                                        color = GrayPalette.TextBright,
+                                        topLeft = Offset.Zero,
+                                        size = Size(2.5.dp.toPx(), size.height)
+                                    )
+                                }
+                            }
                             .padding(start = 4.dp),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.End
@@ -261,7 +278,11 @@ fun SvgCodeEditor(
                         ) {
                             Text(
                                 text = entry.lineNumber.toString(),
-                                color = if (isActive) GrayPalette.TextBright else GrayPalette.TextMuted,
+                                color = when {
+                                    isError -> GrayPalette.TextBright
+                                    isActive -> GrayPalette.TextBright
+                                    else -> GrayPalette.TextMuted
+                                },
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = (resolvedFontSize - 2).coerceAtLeast(9).sp,
                                 lineHeight = resolvedLineHeightSp.sp,
@@ -399,8 +420,23 @@ fun SvgCodeEditor(
                             .widthIn(min = 340.dp)
                             .focusRequester(focusRequester)
                     }).drawBehind {
-                        // Dibuja un subrayado del color real justo debajo de cada código hex detectado.
+                        // Resalta sutilmente la línea con error XML y subraya cada color hex real.
                         val layout = textLayoutResult ?: return@drawBehind
+                        if (errorLine != null) {
+                            val visIdx = projection.visibleLines.indexOfFirst { it.lineNumber == errorLine }
+                            if (visIdx >= 0) {
+                                val layoutLine = wrappedRowMetrics.first?.getOrNull(visIdx) ?: visIdx
+                                if (layoutLine in 0 until layout.lineCount) {
+                                    val top = layout.getLineTop(layoutLine)
+                                    val bottom = layout.getLineBottom(layoutLine)
+                                    drawRect(
+                                        color = GrayPalette.BgElevated.copy(alpha = 0.85f),
+                                        topLeft = Offset(-padPx, top),
+                                        size = Size(size.width + padPx * 2f, bottom - top)
+                                    )
+                                }
+                            }
+                        }
                         val maxLen = layout.layoutInput.text.length
                         if (maxLen == 0) return@drawBehind
                         for ((_, visRange, color) in visibleHexSpans) {

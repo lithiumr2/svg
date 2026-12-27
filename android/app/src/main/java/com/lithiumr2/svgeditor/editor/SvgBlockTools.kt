@@ -249,7 +249,9 @@ object SvgBlockTools {
     }
 
     private fun escapeAttrValue(value: String): String {
-        return value.replace("\"", "&quot;")
+        return xmlEntityRegex.replace(value, "&amp;")
+            .replace("<", "&lt;")
+            .replace("\"", "&quot;")
     }
 
     // Mutación quirúrgica de un atributo dentro de la etiqueta de apertura del bloque.
@@ -396,7 +398,11 @@ object SvgBlockTools {
             "path" -> fmtAttrs(
                 listOf("d" to "M 4 16 L 28 16", "fill" to "none", "stroke" to "#E0E0E0", "stroke-width" to "2")
             )
-            "g" -> "$indent<g>\n$indent$indentUnit<rect x=\"0\" y=\"0\" width=\"8\" height=\"8\" fill=\"#E0E0E0\" />\n$indent</g>"
+            "g" -> {
+                val childIndent = indent + indentUnit
+                val childRect = buildDefaultBlockSnippet("rect", childIndent, indentUnit, multilineAttrs)
+                "$indent<g>\n$childRect\n$indent</g>"
+            }
             "defs" -> "$indent<defs>\n$indent</defs>"
             "clippath" -> "$indent<clipPath id=\"clip1\">\n$indent</clipPath>"
             "lineargradient" -> "$indent<linearGradient id=\"grad1\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"0%\">\n$indent$indentUnit<stop offset=\"0%\" stop-color=\"#E0E0E0\" />\n$indent$indentUnit<stop offset=\"100%\" stop-color=\"#666666\" />\n$indent</linearGradient>"

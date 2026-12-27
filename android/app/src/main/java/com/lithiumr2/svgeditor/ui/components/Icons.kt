@@ -425,6 +425,42 @@ object EditorIcons {
         }
     }
 
+    val CodeBrackets: ImageVector by lazy {
+        vector("CodeBrackets") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.6f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8f, 7f); lineTo(3f, 12f); lineTo(8f, 17f)
+                moveTo(16f, 7f); lineTo(21f, 12f); lineTo(16f, 17f)
+                moveTo(13.5f, 5.5f); lineTo(10.5f, 18.5f)
+            }
+        }
+    }
+
+    val CoordsCursor: ImageVector by lazy {
+        vector("CoordsCursor") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.5f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(12f, 3f); lineTo(12f, 9f)
+                moveTo(12f, 15f); lineTo(12f, 21f)
+                moveTo(3f, 12f); lineTo(9f, 12f)
+                moveTo(15f, 12f); lineTo(21f, 12f)
+            }
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 10.6f)
+                arcTo(1.4f, 1.4f, 0f, true, false, 12f, 13.4f)
+                arcTo(1.4f, 1.4f, 0f, true, false, 12f, 10.6f)
+                close()
+            }
+        }
+    }
+
     private inline fun vector(
         name: String,
         block: ImageVector.Builder.() -> Unit

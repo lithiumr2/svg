@@ -21,6 +21,9 @@ data class EditorPreferences(
     val canvasBgId: String = CanvasBackground.DARK.id,
     val showGrid: Boolean = false,
     val gridStep: Double = 8.0,
+    val gridOpacity: Double = 0.14,
+    val gridStrokeWidth: Double = 0.5,
+    val showCoordsCursor: Boolean = true,
     val showCenterAxes: Boolean = true,
     val showSymmetryGuides: Boolean = false,
     val previewFraction: Float = 0.40f,
@@ -101,6 +104,9 @@ class PrivateSessionStore(context: Context) {
                 canvasBgId = prefsObj.optString("canvasBgId", CanvasBackground.DARK.id),
                 showGrid = prefsObj.optBoolean("showGrid", false),
                 gridStep = safeGridStep,
+                gridOpacity = clampGridOpacity(prefsObj.optDouble("gridOpacity", 0.14)),
+                gridStrokeWidth = clampGridStrokeWidth(prefsObj.optDouble("gridStrokeWidth", 0.5)),
+                showCoordsCursor = prefsObj.optBoolean("showCoordsCursor", true),
                 showCenterAxes = prefsObj.optBoolean("showCenterAxes", true),
                 showSymmetryGuides = prefsObj.optBoolean("showSymmetryGuides", false),
                 previewFraction = prefsObj.optDouble("previewFraction", 0.40)
@@ -211,6 +217,9 @@ class PrivateSessionStore(context: Context) {
             put("canvasBgId", p.canvasBgId)
             put("showGrid", p.showGrid)
             put("gridStep", p.gridStep)
+            put("gridOpacity", p.gridOpacity)
+            put("gridStrokeWidth", p.gridStrokeWidth)
+            put("showCoordsCursor", p.showCoordsCursor)
             put("showCenterAxes", p.showCenterAxes)
             put("showSymmetryGuides", p.showSymmetryGuides)
             put("previewFraction", p.previewFraction.toDouble())
@@ -278,6 +287,10 @@ class PrivateSessionStore(context: Context) {
         private const val LEGACY_KEY_TREE_URI = "persisted_tree_uri"
         const val MIN_GRID_STEP = 0.25
         const val MAX_GRID_STEP = 500.0
+        const val MIN_GRID_OPACITY = 0.05
+        const val MAX_GRID_OPACITY = 0.90
+        const val MIN_GRID_STROKE = 0.25
+        const val MAX_GRID_STROKE = 3.0
         private val ALLOWED_AUTOSAVE_MS = setOf(500L, 1000L, 2000L)
         private val ALLOWED_DEBOUNCE_MS = setOf(50L, 100L, 250L)
 
@@ -287,8 +300,30 @@ class PrivateSessionStore(context: Context) {
             return rounded.coerceIn(MIN_GRID_STEP, MAX_GRID_STEP)
         }
 
+        fun clampGridOpacity(value: Double): Double {
+            if (!value.isFinite() || value <= 0.0) return 0.14
+            val rounded = kotlin.math.round(value * 100.0) / 100.0
+            return rounded.coerceIn(MIN_GRID_OPACITY, MAX_GRID_OPACITY)
+        }
+
+        fun clampGridStrokeWidth(value: Double): Double {
+            if (!value.isFinite() || value <= 0.0) return 0.5
+            val rounded = kotlin.math.round(value * 100.0) / 100.0
+            return rounded.coerceIn(MIN_GRID_STROKE, MAX_GRID_STROKE)
+        }
+
         fun formatGridStep(value: Double): String {
             val safe = clampGridStep(value)
+            val asLong = safe.toLong()
+            return if (kotlin.math.abs(safe - asLong.toDouble()) < 1e-6) {
+                asLong.toString()
+            } else {
+                safe.toBigDecimal().stripTrailingZeros().toPlainString()
+            }
+        }
+
+        fun formatGridStrokeWidth(value: Double): String {
+            val safe = clampGridStrokeWidth(value)
             val asLong = safe.toLong()
             return if (kotlin.math.abs(safe - asLong.toDouble()) < 1e-6) {
                 asLong.toString()

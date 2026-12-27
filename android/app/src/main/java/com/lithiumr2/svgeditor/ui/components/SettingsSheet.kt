@@ -201,6 +201,39 @@ fun SettingsSheet(
                     }
                 )
 
+                SettingGridOpacityRow(
+                    value = preferences.gridOpacity,
+                    onChange = { nextOpacity ->
+                        onUpdatePreferences(
+                            preferences.copy(
+                                gridOpacity = PrivateSessionStore.clampGridOpacity(nextOpacity)
+                            )
+                        )
+                    }
+                )
+
+                SettingGridStrokeRow(
+                    value = preferences.gridStrokeWidth,
+                    onChange = { nextStroke ->
+                        onUpdatePreferences(
+                            preferences.copy(
+                                gridStrokeWidth = PrivateSessionStore.clampGridStrokeWidth(nextStroke)
+                            )
+                        )
+                    }
+                )
+
+                SettingToggleRow(
+                    label = "Cursor de coordenadas (x, y)",
+                    subtitle = "Líneas finas y lectura discreta al tocar el visor",
+                    checked = preferences.showCoordsCursor,
+                    onToggle = {
+                        onUpdatePreferences(
+                            preferences.copy(showCoordsCursor = !preferences.showCoordsCursor)
+                        )
+                    }
+                )
+
                 SettingToggleRow(
                     label = "Ejes de origen (0,0)",
                     checked = preferences.showCenterAxes,
@@ -561,6 +594,181 @@ private fun SettingGridStepRow(
                             draft = label
                             onChange(preset)
                         }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingGridOpacityRow(
+    value: Double,
+    onChange: (Double) -> Unit
+) {
+    val safe = PrivateSessionStore.clampGridOpacity(value)
+    val percent = kotlin.math.round(safe * 100.0).toInt()
+    val presets = listOf(0.10, 0.20, 0.35, 0.50, 0.75)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+            .border(1.dp, GrayPalette.BorderSubtle, RoundedCornerShape(3.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Opacidad de Grid",
+                color = GrayPalette.TextPrimary,
+                fontSize = 12.sp
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StepperButton(
+                    label = "-",
+                    enabled = safe > PrivateSessionStore.MIN_GRID_OPACITY + 1e-6,
+                    onClick = { onChange(PrivateSessionStore.clampGridOpacity(safe - 0.05)) }
+                )
+                Text(
+                    text = "$percent%",
+                    color = GrayPalette.TextBright,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier.width(42.dp),
+                    textAlign = TextAlign.Center
+                )
+                StepperButton(
+                    label = "+",
+                    enabled = safe < PrivateSessionStore.MAX_GRID_OPACITY - 1e-6,
+                    onClick = { onChange(PrivateSessionStore.clampGridOpacity(safe + 0.05)) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            presets.forEach { preset ->
+                val active = kotlin.math.abs(safe - preset) < 0.02
+                val label = "${kotlin.math.round(preset * 100.0).toInt()}%"
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (active) GrayPalette.TextPrimary else GrayPalette.BgElevated,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) GrayPalette.TextPrimary else GrayPalette.Border,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .clickable { onChange(preset) }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (active) GrayPalette.BgRoot else GrayPalette.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingGridStrokeRow(
+    value: Double,
+    onChange: (Double) -> Unit
+) {
+    val safe = PrivateSessionStore.clampGridStrokeWidth(value)
+    val presets = listOf(0.25, 0.5, 1.0, 1.5, 2.0)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(GrayPalette.BgRoot, RoundedCornerShape(3.dp))
+            .border(1.dp, GrayPalette.BorderSubtle, RoundedCornerShape(3.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Grosor de Grid",
+                color = GrayPalette.TextPrimary,
+                fontSize = 12.sp
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StepperButton(
+                    label = "-",
+                    enabled = safe > PrivateSessionStore.MIN_GRID_STROKE + 1e-6,
+                    onClick = { onChange(PrivateSessionStore.clampGridStrokeWidth(safe - 0.25)) }
+                )
+                Text(
+                    text = "${PrivateSessionStore.formatGridStrokeWidth(safe)} px",
+                    color = GrayPalette.TextBright,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier.width(50.dp),
+                    textAlign = TextAlign.Center
+                )
+                StepperButton(
+                    label = "+",
+                    enabled = safe < PrivateSessionStore.MAX_GRID_STROKE - 1e-6,
+                    onClick = { onChange(PrivateSessionStore.clampGridStrokeWidth(safe + 0.25)) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            presets.forEach { preset ->
+                val active = kotlin.math.abs(safe - preset) < 1e-6
+                val label = PrivateSessionStore.formatGridStrokeWidth(preset)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (active) GrayPalette.TextPrimary else GrayPalette.BgElevated,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (active) GrayPalette.TextPrimary else GrayPalette.Border,
+                            RoundedCornerShape(3.dp)
+                        )
+                        .clickable { onChange(preset) }
                         .padding(vertical = 5.dp),
                     contentAlignment = Alignment.Center
                 ) {
